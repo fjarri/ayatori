@@ -1,0 +1,479 @@
+# User-facing representation
+
+This chapter describes the protocol graph the way a *protocol writer* sees it.
+Everything that `ayatori` can do automatically is hidden, and what remains is a small "grammar" of node types and functions that describes any protocol implementable in `ayatori`.
+
+The chapter has two goals:
+
+1. Give a minimal vocabulary for describing protocols, which maps one-to-one onto the Rust types
+   the protocol writer works with.
+2. Define precisely what it means for a protocol's errors to be *attributable* or *provable*,
+   in a way that can be checked mechanically. The intention is to enforce these properties
+   with the type system (see [Enforcing guarantees with types](#enforcing-guarantees-with-types)).
+
+Throughout this chapter we stay in the "mathematical domain": functions are computed exactly
+as written, and the only reason they can fail is the data they receive.
+In the actual implementation any function can also fail because of local problems
+(bugs, misconfiguration, resource exhaustion). These are *runtime errors*, and they are
+not considered here: when we call a function "infallible", we mean that no failure can be
+caused by other parties.
+
+Another kind of error left out of this chapter are **spurious errors**: failures that happen
+by chance, with negligible probability, through no fault of any party. For example,
+independently generated random contributions may add up to zero. Following the usual convention
+in cryptographic definitions, all the guarantees below hold "except with negligible probability",
+so spurious errors do not affect the classes, and any function, infallible or not, may produce them.
+
+At runtime a spurious error is handled like a runtime error: the decision is delegated to whoever is running the protocol; in the example above the protocol will probably be aborted and restarted.
+But unlike a runtime error, declaring an error spurious is a *security claim* made by the function's
+author: no party or coalition of parties can make it happen with non-negligible probability.
+That claim needs justification and can be wrong (see the example of unattributable failures
+[below](#kinds-of-failures)); a spurious error that actually happens in practice
+points to an attack or a bug.
+
+
+## What is hidden from the user
+
+A real protocol execution involves a lot of machinery that a protocol writer does not need to think about:
+
+- **Signing and verifying messages.** Every outgoing message is signed by the sender, and every
+  incoming message is checked against the sender's verifying key, along with other checks. In this chapter a received message is simply "a value from party `id`".
+- **Serializing and deserializing.** Values are written as if they were sent over the wire as-is.
+  In the library, a message that fails to deserialize will produce a provably attributable failure (since the payload is signed).
+- **Protection from DoS or replay attacks.** This is also handled by the library itself.
+- **Party identities.** Internally a party is identified by its verifying key; since signatures are
+  hidden, here a party ID is just an opaque unique identifier.
+
+What remains are two kinds of nodes (scalars and mappings), a helper type for forwarding messages,
+a handful of built-in functions, and the user's own functions.
+
+### Assumption: messages arrive and are authentic
+
+All the guarantees in this chapter assume that every message a party expects does arrive, and is properly signed by its claimed sender.
+This is a real limitation: any party can turn a provable protocol into a merely attributable one (or stall it) simply by not sending anything, or by sending garbage that cannot be authenticated.
+Such cases cannot be attributed by the protocol itself, since an unauthenticated message cannot be tied to a party.
+
+The exact way these cases are handled in `ayatori` and what is expected from the user will be described in the next chapter.
+
+
+## A first example
+
+Consider a simple distributed RNG protocol written in this chapter's notation.
+`P` is the set of all participants, `:x` is a message label.
+
+```ignore
+my_x     = sf_rng(secret-data)                         // s: our random contribution
+sent     = send-broadcast-message(:x, my_x, P)         // s: "we have sent it"
+x        = receive-broadcast-message(:x)               // m: id -> the value received from id
+x_valid  = mf_check_range(public-data, x)              // m: id -> x[id], if it is in range
+xs       = collect(x_valid, P)                         // s: { id -> x_valid[id] for id in P }
+result   = sf_sum(public-data, xs) when sent           // s: the output
+```
+
+Things to note:
+
+- `secret-data` provides our RNG, `public-data` provides the modulus. Both are leaves of the graph.
+- `x` and `x_valid` are *mappings*: they hold one value per party. `mf_check_range` is called
+  separately for each party, as soon as that party's message arrives.
+- The set of parties for which `x` and `x_valid` are computed is not stated where they are defined.
+  It is determined by the `collect` node downstream that asks for all of `P`.
+- `collect` turns the mapping into a single scalar once every party in `P` is present.
+- `when sent` is a *dependency*: `result` does not use the value of `sent`, but is not computed
+  until `sent` is available (that is, until our own contribution has been sent out).
+- If `mf_check_range` fails for some `id`, the failure is caused by the message party `id` sent,
+  so it can be blamed on `id`. Moreover, since the message is signed and the check only depends on
+  public data, anyone can re-run the check on that message and confirm the blame.
+  We will say that the graph of `x_valid` and nodes leading to it is **provable** (`p[m]`), and the rest of the chapter makes this precise. (In fact, the whole graph of `result` is provable as well)
+
+
+## Node types
+
+Each node of the graph has a **type**, and (except for the leaves) a function that computes
+the node's value from the values of other nodes or some other operation (like sending or receiving messages). The protocol graph is a DAG with a single output node.
+
+There are only three node types:
+
+- **`s` (scalar)**: a single value. The value is opaque to `ayatori`: it can be a number,
+  a struct, or even a collection, but the framework never looks inside.
+- **`m` (mapping)**: a map `id -> value`, where `id` is a party ID. A mapping is filled
+  *entry by entry*: different entries may become available at different times (for example,
+  as messages from different parties arrive), and computations that depend on a mapping are
+  performed per entry, without waiting for the whole mapping to fill up.
+- **`fwd` (forwardable)**: a collection of received messages that has been packaged so that it
+  can be forwarded to other parties, with the original senders' signatures intact.
+  For the purposes of the graph it behaves like a scalar (it is available all at once).
+  See [Forwarding](#forwarding) for why it exists.
+
+Note the distinction between a mapping node and a scalar node whose value happens to be a map
+(such as `xs` in the example above). The former is a *graph-level* property that `ayatori` uses
+to schedule computations per party; the latter is opaque, and only the user's functions know
+it contains a map.
+
+### Build-time parameters
+
+Some arguments of the built-in functions are not nodes but constants fixed when the graph is
+built:
+
+- **`p` (party set)**: a set of party IDs, optionally with a quorum rule (e.g. a threshold rule "any `k` of these `n`").
+  Party sets determine whom we send messages to and whose values we wait for.
+- **`l` (label)**: the label of a message, used to match outgoing messages on one party with
+  incoming ones on another (`:x` in the example).
+
+### Leaves
+
+The leaves of the graph are of two kinds (apart from `receive-*` nodes, which are also leaves,
+but take their values from the network):
+
+- **`public-data`**: the public inputs of the protocol, known to and identical for all parties
+  (e.g. the set of participants, the curve parameters, a public key being re-shared).
+  These are also assumed to be available at a later time if one needs to verify an evidence of malicious behavior generated while running the protocol.
+- **`secret-data`**: inputs that are known only to this party, such as its key share
+  or its random number generator.
+
+
+## Functions
+
+### User-defined functions
+
+There are two shapes of user-defined functions:
+
+- `sf(s...) -> s` (**scalar function**): takes any number of scalars and returns a scalar.
+  It runs once, when all of its arguments are available.
+- `mf(s..., m...) -> m` (**mapping function**): takes scalars and mappings and returns a mapping.
+  It is applied *lazily, per ID*: for a given `id`, it runs as soon as all scalar arguments and
+  the `id` entries of all mapping arguments are available, and produces the `id` entry of the result.
+  The function also receives `id` itself.
+
+  Which IDs a mapping function is applied to is not specified at the function itself.
+  It is determined by the **sinks** downstream of it: `collect` and `send-*` nodes, which are the
+  only nodes that name an explicit party set. The set of IDs required by the sinks is propagated
+  upwards through all mapping nodes leading to them.
+- `fork(s...) -> (s, s)` (**fork**): takes scalars and produces up to two scalar nodes, written `left | right = fork(...)`.
+  The user-defined part returns one of `Left(value)`, `Right(value)`, or `Both(value, value)`, and the corresponding nodes are created: one of them or both.
+  Only the nodes that depend on created values are ever computed, so a fork lets the protocol take a different path depending on the data. It is paired with the built-in `merge` below.
+
+### Built-in functions
+
+**Collecting.**
+
+- `collect(m, p) -> s`: waits until the IDs present in the mapping form a quorum of `p`
+  (all of `p`, or `k` of them for a threshold set), then returns a scalar containing the map
+  of the collected entries. This is the only way to go from per-party values to a value
+  that combines several parties.
+
+**Sending.** Sending is unconditional: the result is available once the message is handed over
+to the transport, and delivery is not confirmed. The result value itself is not meaningful;
+it is used as a dependency, e.g. "do not output until our message is sent".
+
+- `send-broadcast-message(l, s, p) -> s`: sends the same scalar value, labeled `l`, to every party in `p`.
+- `send-direct-message(l, m, p) -> s`: sends a possibly different value to each party:
+  party `id` in `p` gets the entry `m[id]`. Typical use: sending each party its own secret share.
+
+**Receiving.** A receive node is a leaf whose entries come from the network.
+Like a mapping function, it does not name the senders it expects; that is inferred from the sinks downstream.
+
+- `receive-broadcast-message(l) -> m`: `m[id]` is the broadcast message labeled `l` sent by `id`.
+- `receive-direct-message(l) -> m`: `m[id]` is the direct message labeled `l` that `id` sent to us.
+
+**Merging.**
+
+- `merge(s, s) -> s`: joins two paths, originating from a `fork` instance, back together.
+  It is triggered when at least one of its arguments is available, and returns an `EitherOrBoth` value: `Left`, `Right` or `Both`, depending on which arguments were available.
+
+  TODO: when exactly should `merge` fire? As soon as one value is available, after waiting for the
+  other one, or only waiting if the other one is still reachable? This also matters for the classes;
+  see [Forks and merges](#forks-and-merges).
+
+The main use of fork and merge is the graph analogue of *error rounds*.
+Some failures cannot be attributed immediately: for example, a combined value turns out to be
+invalid, and any of the parties could be responsible. In that case the parties can exchange proofs
+of their own correct behavior, and the party that sent an incorrect proof is the one at fault.
+Since this costs extra work, it should only happen when the failure is actually detected.
+Continuing the first example (`x` are the received contributions, `xs` their collection):
+
+```ignore
+ok | bad = fork_check(xs)                          // Left if xs is valid, Right otherwise
+proof    = sf_prove(secret-data) when bad
+sent_proof = send-broadcast-message(:proof, proof, P)
+proofs   = receive-broadcast-message(:proof)
+verified = mf_verify(public-data, x, proofs) when bad  // fails for id if id's proof of x[id] is invalid
+all_ok   = collect(verified, P)
+resolved = sf_resolve(all_ok) when sent_proof        // all proofs are valid: a spurious error
+result   = merge(ok, resolved)
+```
+
+### Dependencies
+
+Sometimes a node needs to wait for another node without using its value.
+The typical case is "send `y` only after we received `x` from all parties" (for example, revealing a value only after everyone has committed to theirs).
+Any node can have, in addition to its arguments, a list of **dependencies**:
+
+```ignore
+sent_y = send-broadcast-message(:y, y, P) when xs_collected
+```
+
+The node is computed only when all of its arguments and all of its dependencies are available, but the values of the dependencies are not passed to its function.
+Only scalar nodes can serve as dependencies.
+
+### Forwarding
+
+Sometimes a party needs to show other parties the messages it received.
+A typical case is any protocol that says "echo this message to other parties".
+A more sophisticated case is when a protocol wants to use a collected value in a function whose failure is supposed to be provably attributable (to a single party).
+To do this we need every party to forward the values they received from other nodes to us.
+Then in case of a failure, for any ID we would have a full set of signed messages from that ID containing all collected values, and thus we could use them in the proof.
+
+An ordinary received value is just a value stripped of its signature and metadata: the user cannot prove to anyone else where it came from.
+So forwarding goes through a separate type, `fwd`, which keeps whatever is needed to convince
+the recipient that the messages are authentic (in practice, the original signatures and metadata;
+this is described in the next chapter):
+
+- `receive-forwardable(l) -> fwd`: receives the direct messages labeled `l` and packages them
+  (with signatures) for forwarding.
+- `unpack-forwardable(fwd) -> m`: gives access to the received values, if we also want to use them
+  ourselves. The result is the same as what `receive-direct-message(l)` would have returned.
+- `send-forwarded(l, fwd, p) -> s`: sends the packaged messages to every party in `p`.
+- `receive-forwarded(l, p_senders, p_destinations) -> m`: receives messages labeled `l` that were
+  forwarded to us. The result is keyed by the *original sender*; each value is itself a map keyed
+  by the *original destination* (the party that forwarded it to us). So `m[c][b]` is
+  "what `c` sent to `b`, as reported by `b`".
+  `p_senders` and `p_destinations` say which original senders and destinations we expect.
+
+TODO: example?
+
+TODO: forwarding broadcast messages (as opposed to direct ones) is not covered yet.
+
+TODO: we seem to be mixing two meanings of "broadcast":
+(1) "send the same scalar value to multiple parties" (this is the user-facing meaning), and
+(2) "send a value so that parties other than the recipients can see it as well"
+(this depends on the transport protocol).
+The latter may be insecure in some cases even if the value is the same for everyone,
+so the user needs to be able to choose.
+
+
+## Errors
+
+### Kinds of failures
+
+A function may fail. What matters for the formalism is *who can be blamed* for a failure, and
+*whether the blame can be checked by someone else*:
+
+- **Infallible**: the function cannot fail because of anything other parties do (runtime errors aside, as explained at the beginning of the chapter).
+- **Unattributable**: some party can cause the function to fail, but the failure cannot be blamed on a specific party.
+  Example: parties send random contributions without committing to them first, and the protocol fails if the contributions sum to zero. A malicious party can wait until it has seen everyone else's contribution and then choose its own so that the sum is zero.
+  Since every contribution looks equally random, nobody can tell which party did it.
+  If the contributions are committed to before being revealed, nobody can force the sum, and the same failure becomes a spurious error (see the beginning of the chapter) instead.
+- **Attributable**: every failure can be blamed on a specific party.
+  The party detecting the failure is convinced, but may not be able to convince anyone else.
+  Example: a party sends us a decryption key that does not decrypt the ciphertext *it sent only to us*: we know it is at fault, but a third party only has our word for what the ciphertext was.
+- **Provable**: the failure is attributable, and the party detecting it can also produce **evidence**: a self-contained piece of data that anyone, given only the evidence and the `public-data`, can check to confirm that the blamed party is at fault.
+  In practice the evidence consists of the blamed party's signed messages, and verification consists of re-running the part of the graph that led to the failure and checking that it fails again.
+
+### User-defined functions by failure kind
+
+Each user-defined function declares which kind of failures it may produce:
+
+- `sf-inf`: infallible scalar function.
+- `sf-u`: scalar function with possible unattributable failures.
+- `sf-a`: scalar function whose failures are attributable to a specific party
+  (the function says which).
+- `mf-inf`: infallible mapping function.
+- `mf-u`: mapping function with possible unattributable failures.
+- `mf-a`: mapping function whose failures are attributable to the party whose entry
+  is being processed (when computing entry `id`, the blame falls on `id`).
+
+There is no separate "provable" kind of function: whether an attributable failure is also provable depends not on the function, but on *where its inputs came from*. This is what the graph classes below track.
+
+### Protocol graphs by failure kind
+
+A node, together with the subgraph that computes it, is assigned a **class**.
+We write the class with the node type in brackets, e.g. `p[m]` is "a mapping node of class `p`".
+
+Two properties of a node determine its class:
+
+- **What failures can occur in its subgraph**: none, only provable ones, only attributable ones, or possibly unattributable ones.
+- **Whether its value is reproducible.** Here *reproducible* has a specific meaning: a third party can recompute the value using only the public data and the messages of **a single party**.
+  This is what a verifier needs in order to re-run a failed `mf-a` function for party `id` from the evidence, which consists of `id`'s messages only.
+  A value is not reproducible if it depends on our secret data, or on messages from more than one party (which is what `collect` produces).
+
+The classes are:
+
+- `pub[]` (**public**): no failure can occur in the subgraph, and the value is reproducible.
+  Since every message from another party can be invalid, such a node can only be computed from `public-data`.
+  Anything computed purely from public data could also have been computed before the protocol started, so in practice `pub` nodes are mostly the public data itself.
+- `p[]` (**provable**): every failure that can occur in the subgraph can be attributed to a specific party, with evidence that a third party can verify given the public data; and the value is reproducible.
+- `p'[]` (**provable, not reproducible**): every failure in the subgraph is provable, but the value is not reproducible.
+  The node stays provable only as long as nothing fallible is built on top of it: if a later function fails because of this value, a verifier cannot re-run that function, because it cannot recompute its input.
+- `a[]` (**attributable**): every failure that can occur can be attributed to a specific party, but for some of them we cannot construct evidence that a third party can verify.
+- `u[]` (**unattributable**): a failure may occur that cannot be attributed to a specific party.
+
+The classes are ordered by how much they promise. "Any X graph is Y" means X promises everything Y does:
+
+- any `pub[]` graph is `p[]`;
+- any `p[]` graph is `p'[]` (`p'` promises the same about failures, but nothing about reproducibility);
+- any `p'[]` graph is `a[]`;
+- any `a[]` graph is `u[]`;
+- so any graph is `u[]`.
+
+We will write `pub > p > p' > a > u`, and call a class *stronger* if it is further left.
+When a rule below requires an argument of class `x`, an argument of any stronger class also matches.
+
+
+## Provability and attributability propagation
+
+The class of every node is computed from the classes of its arguments and the kind of its function.
+For brevity, let `w` be the **weakest class among all the arguments** of a node (scalar and mapping alike).
+
+**General rule: public in, public out.** If all arguments are `pub` (`w = pub`), the result is `pub`,
+whatever the kind of the function. A function of public data alone cannot fail because of another party's behaviour; if it does fail, the public data was bad, which is a misconfiguration (a runtime error), not a protocol failure.
+
+The rules for each function below apply when `w` is weaker than `pub`.
+
+### Dependencies
+
+A node's class describes two things: which failures can prevent the node from being computed, and whether its value is reproducible. A dependency affects only the first: if the dependency's subgraph fails, the node is never computed; but the dependency's value does not enter the node's value, so it cannot make that value non-reproducible.
+
+So for a dependency we only look at its *failure part*, which is its class with reproducibility forgotten:
+
+```ignore
+fail(pub) = pub
+fail(p)   = p
+fail(p')  = p
+fail(a)   = a
+fail(u)   = u
+```
+
+The class of a node with dependencies is computed in two steps: first by the rules below, from its arguments only, as if there were no dependencies; then it is replaced by the weakest of that result and `fail(d)` for every dependency `d`.
+
+For example, in
+```ignore
+xs     = collect(x_valid, P)  // p'[s]
+sent_y = send-broadcast-message(:y, y, P) when xs
+```
+with `y` of class `p`, the send is `p`, not `p'`: any failure before `xs` is provable, and the value of `sent_y` does not depend on the collected messages.
+A dependency on an `a` node, on the other hand, would make the send `a`.
+
+This also matches how evidence is verified. To check a failure in a node's subgraph, the verifier only re-runs the functions on the path from the blamed party's messages to the failure, using arguments, never dependencies: dependencies only affect *when* something is computed, not *what*.
+
+### Scalar functions
+
+```ignore
+sf-inf: w
+sf-u:   u
+sf-a:   a  if w >= a,  else u
+```
+An infallible function adds no new failures, so its result is exactly as good as its weakest argument.
+An unattributable failure makes everything downstream unattributable.
+
+A fallible scalar function is never provable. In principle a scalar function could blame a party using only that party's messages, and then the failure could be proven; but nothing prevents its body from also using other parties' data, and the framework cannot check that.
+If a check only needs one party's messages, it should be done beforehand in an `mf-a` function for that party, where provability is tracked.
+
+### Mapping functions
+
+```ignore
+mf-inf: w
+mf-u:   u
+mf-a:   p  if w >= p,
+        a  if w >= a,
+        else u
+```
+`mf-a` is where provability is *created*. If entry `id` fails, the blame is on `id`.
+If every input is reproducible (`w` is `p` or stronger), the evidence is the messages from `id` that went into the computation, and the verifier re-runs the function on them.
+If some input is not reproducible (`p'`), the verifier cannot re-run the function, so the failure is only attributable.
+
+### Forks and merges
+
+```ignore
+fork:  both outputs get the class an `sf` of the same kind would get
+merge: w
+```
+A fork is a scalar function with two outputs, so the scalar rules apply to it,
+with `fork-inf`, `fork-u` and `fork-a` kinds; which output is created is determined by the inputs, so it does not affect reproducibility.
+
+For `merge`, either branch can be the one that is computed, so a failure on either branch can prevent the merge from happening, and the merged value contains values from either branch.
+So the result is the weakest of the two arguments.
+
+This assumes that which of `Left`, `Right` and `Both` is returned by `merge` is determined by the data.
+If `merge` fires as soon as one value is available, and both branches may be computed, the result can depend on the order in which the branches finish, just like the result of `collect` depends on the order in which messages arrive. Then the result is not reproducible, and `merge` should follow the same rule as `collect` (`p` becomes `p'`).
+
+In the error-round example above, assuming `fork_check`, `sf_prove` and `sf_resolve` are infallible and `mf_verify` is `mf-a`, and `xs` is a collected `p'[s]`:
+
+```ignore
+ok | bad = fork_check(xs)                              // p'[s], p'[s]
+proof    = sf_prove(secret-data) when bad              // p'[s]
+sent_proof = send-broadcast-message(:proof, proof, P)  // fail(p') = p
+verified = mf_verify(public-data, x, proofs) when bad  // mf-a, w = p, fail(bad) = p  -> p[m]
+all_ok   = collect(verified, P)                        // p'[s]
+resolved = sf_resolve(all_ok) when sent_proof          // p'[s]
+result   = merge(ok, resolved)                         // p'[s]
+```
+The initially unattributable failure has been turned into a provable one.
+
+### Collecting
+
+```ignore
+collect: p'  if w is p,
+         w   otherwise
+```
+`collect` itself does not fail (it just waits for a quorum), so it keeps the failures of its argument as they are.
+But the collected value combines values that depend on messages from several parties, so it is no longer reproducible: a provable mapping becomes a `p'` scalar.
+(A `pub` mapping stays `pub`, since it contains no messages at all; though collecting public
+data is pointless, as discussed above.)
+
+### Sending and receiving
+
+```ignore
+send-broadcast-message(l, s, p)   -> fail(w)
+send-direct-message(l, m, p)      -> fail(w)
+send-forwarded(l, fwd, p)         -> fail(w) == fail(fwd) == p
+```
+Sending is unconditional and delivery is not checked, so the send itself never fails.
+But a send only happens once the value being sent has been computed, so any failure that could prevent that value from being computed can also prevent anything that waits on the send.
+On the other hand, the result of a send carries no information (it is only ever used as a dependency), so it is always reproducible. Hence the result takes the failure part of its argument's class.
+(For `send-forwarded`, a `fwd` consists of received messages, so it counts as `p`.)
+
+```ignore
+receive-broadcast-message(l)                    -> p[m]
+receive-direct-message(l)                       -> p[m]
+receive-forwardable(l)                          -> p[m]
+receive-forwarded(l, p_senders, p_destinations) -> p[m]
+unpack-forwardable(fwd)                         -> p[m]
+```
+A received message may be invalid (e.g. fail to deserialize), and that is the sender's fault.
+For the protocol writer, all that matters is that anything that comes out of a `receive-*` node can be included in the evidence in case of a failure.
+How that is achieved (with signatures) is the subject of the next chapter.
+
+### Leaves
+
+```ignore
+public-data is pub[s]
+secret-data is p'[s]
+```
+Public data is known to every verifier. Secret data cannot fail, but a verifier does not have it,
+so anything fallible computed from it cannot be proven.
+
+### Example
+
+Annotating the RNG example from the beginning of the chapter, assuming `sf_rng` and `sf_sum` are
+infallible and `mf_check_range` is `mf-a`:
+
+```ignore
+my_x    = sf_rng(secret-data)                  // sf-inf, w = p'      -> p'[s]
+sent    = send-broadcast-message(:x, my_x, P)  // send,   fail(p')    -> p[s]
+x       = receive-broadcast-message(:x)        //                     -> p[m]
+x_valid = mf_check_range(public-data, x)       // mf-a,   w = p       -> p[m]
+xs      = collect(x_valid, P)                  // collect, w = p      -> p'[s]
+result  = sf_sum(public-data, xs) when sent    // sf-inf, w = p'      -> p'[s]
+```
+The output is `p'[s]`: every failure that can happen in this protocol is provable.
+If instead `sf_sum` could fail with an attributable error (say, if it checked something across all
+contributions), it would be `sf-a` with `w = p'`, giving `a[s]`: still attributable,
+but no longer provable.
+
+
+## Enforcing guarantees with types
+
+The classes are meant to be tracked by the Rust type system rather than computed at runtime.
+Each node type carries its class as a type parameter, and the functions that create nodes (the builder API) have signatures that implement the rules above.
+Then traits like `ProvableProtocol` or `AttributableProtocol` can only be implemented for a protocol whose output node has the corresponding class, and therefore (by the propagation rules) only if every node it depends on satisfies the corresponding requirements.
+A protocol that accidentally introduces an unprovable failure becomes a compilation error rather than a runtime surprise.
