@@ -77,9 +77,9 @@ The tags are (as displayed in debug output and errors):
 | `collected|T`, `collected|T(d)` | `s` | `collect` of the mapping with slot `T` (with an optional disambiguator `d`) |
 | `signed-bc-local|L`     | `s`  | `serialize-and-sign-scalar` (outgoing broadcast)   |
 | `signed-dm-local|L`     | `m`  | `serialize-and-sign-mapping` (outgoing direct messages) |
-| `sent-bc|L`             | `s`  | `send-signed-broadcast-message`                    |
+| `sent-bc|L`             | `sent` | `send-signed-broadcast-message`                    |
 | `sent-dm|L`             | `m`  | `send-signed-direct-message`                       |
-| `sent-all|L`            | `s`  | `send_all`: all direct messages `L` were sent      |
+| `sent-all|L`            | `sent` | `send_all`: all direct messages `L` were sent      |
 | `signed-remote|L`       | `m`  | `receive-verified` (incoming signed values)        |
 | `received|L`            | `m`  | `deserialize-and-check`                            |
 
@@ -141,8 +141,9 @@ TODO: exposing `sent-dm|L` seems to be a remainder from earlier days when messag
 Classes:
 
 - Serializing and signing cannot fail, so `serialize-and-sign-scalar` and `serialize-and-sign-mapping` are `sf-inf` and `mf-inf` correspondingly, with normal provability propagation.
-- The send nodes follow the formalism's rule (`fail(w)`), and their value is always `()`, so they are reproducible.
-  `sent-all(L)` is technically a `collect` of a mapping of `()` values, which by the generic `collect` rule would be `p'` if the values being sent are `p`; but its value is trivially reproducible, and since it can only be used as a dependency, it still follows the `fail(w)` rule.
+- `sent-bc|L` and `sent-all|L` are `sent` nodes and follow the formalism's rule: their class is `fail(w)`.
+  `send_all` turns the internal `sent-dm|L` mapping directly into a `sent` node; it waits for all of `P` like a `collect`, but since a `sent` node has no value, the `collect` rule (`p` becomes `p'`) does not apply.
+- `sent-dm|L` is an internal mapping with `()` values, of class `fail(w)` as well.
 
 `serialize-and-sign-scalar` and `serialize-and-sign-mapping` serialize the given value (the scalar, or the entry of the mapping for the given destination), attach the metadata to it, and sign the whole package.
 The metadata consists of:
@@ -247,7 +248,7 @@ received|L_original: p[m] = deserialize-and-check(fwd, is_direct=true)
 
 ```ignore
 collected|signed-remote|L_original: p'[s] = collect(fwd, P_senders)
-sent-bc|L_forwarded:                p[s]  = send-broadcast-message(L_forwarded, collected|signed-remote|L_original, P_destinations)
+sent-bc|L_forwarded:                p[sent] = send-broadcast-message(L_forwarded, collected|signed-remote|L_original, P_destinations)
 ```
 
 (the second line expands further, as described in [Sending messages](#sending-messages)).

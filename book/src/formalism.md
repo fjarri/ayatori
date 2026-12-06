@@ -49,11 +49,11 @@ Consider a simple distributed RNG protocol written in this chapter's notation.
 
 ```ignore
 my_x     = sf_rng(secret-data)                         // s: our random contribution
-sent     = send-broadcast-message(:x, my_x, P)         // s: "we have sent it"
+sent_x   = send-broadcast-message(:x, my_x, P)         // sent: "we have sent it"
 x        = receive-broadcast-message(:x)               // m: id -> the value received from id
 x_valid  = mf_check_range(public-data, x)              // m: id -> x[id], if it is in range
 xs       = collect(x_valid, P)                         // s: { id -> x_valid[id] for id in P }
-result   = sf_sum(public-data, xs) when sent           // s: the output
+result   = sf_sum(public-data, xs) when sent_x         // s: the output
 ```
 
 Things to note:
@@ -63,7 +63,7 @@ Things to note:
 - The set of parties for which `x` and `x_valid` are computed is not stated where they are defined.
   It is determined by the `collect` node downstream that asks for all of `P`.
 - `collect` turns the mapping into a single scalar once every party in `P` is present.
-- `when sent` is a *dependency*: `result` does not use the value of `sent`, but is not computed until `sent` is available (that is, until our own contribution has been sent out).
+- `when sent_x` is a *dependency*: `result` does not use the value of `sent_x`, but is not computed until `sent_x` is available (that is, until our own contribution has been sent out).
 - If `mf_check_range` fails for some `id`, the failure is caused by the message party `id` sent, so it can be blamed on `id`.
   Moreover, since the message is signed and the check only depends on public data, anyone can re-run the check on that message and confirm the blame.
   We will say that the graph of `x_valid` and nodes leading to it is **provable** (`p[m]`), and the rest of the chapter makes this precise. (In fact, the whole graph of `result` is provable as well)
@@ -74,7 +74,7 @@ Things to note:
 Each node of the graph has a **type**, and (except for the leaves) a function that computes the node's value from the values of other nodes or some other operation (like sending or receiving messages).
 The protocol graph is a DAG with a single output node.
 
-There are only three node types:
+There are only four node types:
 
 - **`s` (scalar)**: a single value. The value is opaque to `ayatori`: it can be a number,
   a struct, or even a collection, but the framework never looks inside.
@@ -83,8 +83,9 @@ There are only three node types:
   Like a mapping, it is filled entry by entry (one entry per original sender), and its entries can be accessed one by one via `unpack-forwardable`.
   It is a separate type only so that it can be passed to `send-forwarded`, which ordinary mappings cannot.
   See [Forwarding](#forwarding) for why it exists.
+- **`sent`**: a label returned by various `send-*` functions, signifying that the messages were passed to the user for sending out.
+  Can be only used as a dependency.
 
-<!-- TODO: special types for things that can only be used as dependencies? Or, alternatively, a notion of an empty type () whose values are always reproducible. This will apply to send nodes.  -->
 
 Note the distinction between a mapping node and a scalar node whose value happens to be a map (such as `xs` in the example above). The former is a *graph-level* property that `ayatori` uses to schedule computations per party; the latter is opaque, and only the user's functions know it contains a map.
 
@@ -138,10 +139,10 @@ There are two shapes of user-defined functions:
 - `collect(m, Q) -> s`: waits until the IDs present in the mapping form a quorum of `Q`, then returns a scalar containing the map of the collected entries.
   This is the only way to go from per-party values to a value that combines several parties.
 
-**Sending.** Sending is unconditional: the result is available once the message is handed over to the transport, and delivery is not confirmed. The result value itself is not meaningful; it is used as a dependency, e.g. "do not output until our message is sent".
+**Sending.** Sending is unconditional: the result is available once the message is handed over to the transport, and delivery is not confirmed. The result is a `sent` node: it carries no value and can only be used as a dependency, e.g. "do not output until our message is sent".
 
-- `send-broadcast-message(L, s, P) -> s`: sends the same scalar value, labeled `L`, to every party in `P`.
-- `send-direct-message(L, m, P) -> s`: sends a possibly different value to each party: party `id` in `P` gets the entry `m[id]`. Typical use: sending each party its own secret share.
+- `send-broadcast-message(L, s, P) -> sent`: sends the same scalar value, labeled `L`, to every party in `P`.
+- `send-direct-message(L, m, P) -> sent`: sends a possibly different value to each party: party `id` in `P` gets the entry `m[id]`. Typical use: sending each party its own secret share.
 
 **Receiving.** A receive node is a leaf whose entries come from the network.
 Like a mapping function, it does not name the senders it expects; that is inferred from the sinks downstream.
@@ -153,6 +154,8 @@ Like a mapping function, it does not name the senders it expects; that is inferr
 
 - `merge(s, s) -> s`: joins the two paths of a fork back together.
   It is triggered as soon as one of its arguments is available, and returns an `Either` value: `Left` or `Right`, depending on which argument it was.
+- `merge(sent, sent) -> sent`: the same for `sent` nodes; the result is available as soon as the send on either path has happened (there is no value, so no `Either`).
+  Mixing a scalar and a `sent` node in one `merge` is not allowed.
 
   The two arguments of a `merge` must be **mutually exclusive**: there must be a fork `F` such that the left argument depends on `F`'s left output and the right argument depends on `F`'s right output (directly or transitively, through arguments or dependencies).
   Since a fork creates only one of its outputs, at most one of the arguments can ever be computed, so there is nothing to wait for, and the result is determined by the data alone.
@@ -187,7 +190,7 @@ sent_y = send-broadcast-message(:y, y, all_parties) when xs_collected
 ```
 
 The node is computed only when all of its arguments and all of its dependencies are available, but the values of the dependencies are not passed to its function.
-Only scalar nodes can serve as dependencies.
+Only scalar and `sent` nodes can serve as dependencies.
 
 ### Forwarding
 
@@ -206,7 +209,7 @@ this is described in the next chapter):
   (with signatures) for forwarding.
 - `unpack-forwardable(fwd) -> m`: gives access to the received values, if we also want to use them
   ourselves. The result is the same as what `receive-direct-message(L)` would have returned.
-- `send-forwarded(L_forwarded, fwd, P_senders, P_destinations) -> s`: sends the packaged messages from `P_senders` to every party in `P_destinations`.
+- `send-forwarded(L_forwarded, fwd, P_senders, P_destinations) -> sent`: sends the packaged messages from `P_senders` to every party in `P_destinations`.
   Note that `P_senders` is not a set with a quorum; the forwards will not be sent until messages from all `P_senders` are collected.
 - `receive-forwarded(L_forwarded, L_original, P_senders, Q_forwarders) -> m`: receives messages labeled `L_forwarded` that were forwarded to us. The result is keyed by the *original sender*; each value is itself a map keyed by the *original destination* (the party that forwarded it to us). So `m[c][b]` is "what `c` sent to `b`, as reported by `b`".
   `P_senders` and `Q_forwarders` say which original senders and which forwarding parties we expect.
@@ -376,7 +379,7 @@ In the error-round example above, assuming `fork_check`, `sf_prove` and `sf_reso
 ```ignore
 ok | bad = fork_check(xs)                                        // p'[s], p'[s]
 proof    = sf_prove(secret-data) when bad                        // p'[s]
-sent_proof = send-broadcast-message(:proof, proof, all_parties)  // fail(p') = p
+sent_proof = send-broadcast-message(:proof, proof, all_parties)  // fail(p') = p -> p[sent]
 verified = mf_verify(public-data, x, proofs) when bad            // mf-a, w = p, fail(bad) = p  -> p[m]
 all_ok   = collect(verified, P)                                  // p'[s]
 resolved = sf_resolve(all_ok) when sent_proof                    // p'[s]
@@ -398,14 +401,15 @@ data is pointless, as discussed above.)
 ### Sending and receiving
 
 ```ignore
-send-broadcast-message(L, s, P)   -> fail(w)
-send-direct-message(L, m, P)      -> fail(w)
-send-forwarded(L, fwd, P, P)      -> fail(w) == fail(fwd) == p
+send-broadcast-message(L, s, P)   -> fail(w)[sent]
+send-direct-message(L, m, P)      -> fail(w)[sent]
+send-forwarded(L, fwd, P, P)      -> fail(w)[sent] == p[sent]
 ```
 Sending is unconditional and delivery is not checked, so the send itself never fails.
 But a send only happens once the value being sent has been computed, so any failure that could prevent that value from being computed can also prevent anything that waits on the send.
-On the other hand, the result of a send carries no information (it is only ever used as a dependency), so it is always reproducible. Hence the result takes the failure part of its argument's class.
-(For `send-forwarded`, a `fwd` consists of received messages, so it counts as `p`.)
+On the other hand, a `sent` node carries no value, so it is always reproducible. Hence the result takes the failure part of its argument's class.
+(Since a `sent` node is always reproducible, `fail` does not change its class, so a `sent` node used as a dependency contributes its class as is.)
+(For `send-forwarded`, the only argument is the `fwd`, which comes straight from a `receive-forwardable` leaf, so `w = p`. As for any node, unattributable failures elsewhere can still weaken it through its dependencies.)
 
 ```ignore
 receive-broadcast-message(L)                                        -> p[m]
@@ -434,11 +438,11 @@ infallible and `mf_check_range` is `mf-a`:
 
 ```ignore
 my_x    = sf_rng(secret-data)                            // sf-inf, w = p'      -> p'[s]
-sent    = send-broadcast-message(:x, my_x, all_parties)  // send,   fail(p')    -> p[s]
+sent_x  = send-broadcast-message(:x, my_x, all_parties)  // send,   fail(p')    -> p[sent]
 x       = receive-broadcast-message(:x)                  //                     -> p[m]
 x_valid = mf_check_range(public-data, x)                 // mf-a,   w = p       -> p[m]
 xs      = collect(x_valid, all_parties)                  // collect, w = p      -> p'[s]
-result  = sf_sum(public-data, xs) when sent              // sf-inf, w = p'      -> p'[s]
+result  = sf_sum(public-data, xs) when sent_x            // sf-inf, w = p'      -> p'[s]
 ```
 The output is `p'[s]`: every failure that can happen in this protocol is provable.
 If instead `sf_sum` could fail with an attributable error (say, if it checked something across all
