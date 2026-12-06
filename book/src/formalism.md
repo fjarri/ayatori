@@ -80,8 +80,11 @@ There are only three node types:
   a struct, or even a collection, but the framework never looks inside.
 - **`m` (mapping)**: a map `id -> value`, where `id` is a party ID. A mapping is filled *entry by entry*: different entries may become available at different times (for example, as messages from different parties arrive), and computations that depend on a mapping are performed per entry, without waiting for the whole mapping to fill up.
 - **`fwd` (forwardable)**: a collection of received messages that has been packaged so that it can be forwarded to other parties, with the original senders' signatures intact.
-  For the purposes of the graph it behaves like a scalar (it is available all at once).
+  Like a mapping, it is filled entry by entry (one entry per original sender), and its entries can be accessed one by one via `unpack-forwardable`.
+  It is a separate type only so that it can be passed to `send-forwarded`, which ordinary mappings cannot.
   See [Forwarding](#forwarding) for why it exists.
+
+<!-- TODO: special types for things that can only be used as dependencies? Or, alternatively, a notion of an empty type () whose values are always reproducible. This will apply to send nodes.  -->
 
 Note the distinction between a mapping node and a scalar node whose value happens to be a map (such as `xs` in the example above). The former is a *graph-level* property that `ayatori` uses to schedule computations per party; the latter is opaque, and only the user's functions know it contains a map.
 
@@ -125,6 +128,8 @@ There are two shapes of user-defined functions:
   The user-defined part returns either `Left(value)` or `Right(value)`, and only the corresponding node is created, never both.
   Only the nodes that depend on created values are ever computed, so a fork lets the protocol take one of two paths depending on the data. It is paired with the built-in `merge` below.
   (If something should happen on both paths, it can be written as an ordinary node next to the fork.)
+
+<!-- TODO: add a description of `mf-a` functions with secret reveal. They act the same as regular `mf-a`, just need an associated function to be used during evidence checking. -->
 
 ### Built-in functions
 
@@ -206,17 +211,18 @@ this is described in the next chapter):
 - `receive-forwarded(L_forwarded, L_original, P_senders, Q_forwarders) -> m`: receives messages labeled `L_forwarded` that were forwarded to us. The result is keyed by the *original sender*; each value is itself a map keyed by the *original destination* (the party that forwarded it to us). So `m[c][b]` is "what `c` sent to `b`, as reported by `b`".
   `P_senders` and `Q_forwarders` say which original senders and which forwarding parties we expect.
 
-TODO: example?
+<!-- TODO: example? -->
 
-TODO: forwarding broadcast messages (as opposed to direct ones) is not covered yet.
+<!-- TODO: forwarding broadcast messages (as opposed to direct ones) is not covered yet. -->
 
+<!--
 TODO: we seem to be mixing two meanings of "broadcast":
 (1) "send the same scalar value to multiple parties" (this is the user-facing meaning), and
 (2) "send a value so that parties other than the recipients can see it as well"
 (this depends on the transport protocol).
 The latter may be insecure in some cases even if the value is the same for everyone,
 so the user needs to be able to choose.
-
+-->
 
 ## Errors
 
@@ -394,7 +400,7 @@ data is pointless, as discussed above.)
 ```ignore
 send-broadcast-message(L, s, P)   -> fail(w)
 send-direct-message(L, m, P)      -> fail(w)
-send-forwarded(L, fwd, P)         -> fail(w) == fail(fwd) == p
+send-forwarded(L, fwd, P, P)      -> fail(w) == fail(fwd) == p
 ```
 Sending is unconditional and delivery is not checked, so the send itself never fails.
 But a send only happens once the value being sent has been computed, so any failure that could prevent that value from being computed can also prevent anything that waits on the send.
@@ -404,7 +410,7 @@ On the other hand, the result of a send carries no information (it is only ever 
 ```ignore
 receive-broadcast-message(L)                                        -> p[m]
 receive-direct-message(L)                                           -> p[m]
-receive-forwardable(L)                                              -> p[m]
+receive-forwardable(L)                                              -> p[fwd]
 receive-forwarded(L_forwarded, L_original, P_senders, Q_forwarders) -> p[m]
 unpack-forwardable(fwd)                                             -> p[m]
 ```
