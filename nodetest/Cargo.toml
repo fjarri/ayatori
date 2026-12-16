@@ -7,5 +7,9 @@ edition = "2024"
 ayatori = { path = "../ayatori" }
 derive-where = { version = "1.5", default-features = false }
 
+[dev-dependencies]
+ayatori = { path = "../ayatori", features = ["dev"] }
+rand_chacha = { version = "0.10", default-features = false }
+
 [lints]
 workspace = true

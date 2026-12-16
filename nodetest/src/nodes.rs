@@ -1,13 +1,37 @@
 //! Scalar nodes and their internal representation.
 
-use alloc::{string::String, sync::Arc, vec::Vec};
+use alloc::{format, string::String, sync::Arc, vec::Vec};
 use core::marker::PhantomData;
 
 use derive_where::derive_where;
 
-use crate::{entities::SessionParameters, functions::ScalarFunction};
+use crate::{
+    entities::{RuntimeError, SessionParameters},
+    functions::ScalarFunction,
+};
 
-pub(crate) type ScalarRef<SP> = Arc<ScalarNode<SP>>;
+/// A shared reference to a type-erased scalar node.
+///
+/// This is the only internal type that appears in (sealed) trait signatures, so it is `pub`,
+/// but it lives in a private module and is not re-exported, so users cannot name it.
+/// Its field is private, which keeps `ScalarNode` itself `pub(crate)`.
+#[derive_where(Debug, Clone)]
+pub struct ScalarRef<SP: SessionParameters>(Arc<ScalarNode<SP>>);
+
+impl<SP: SessionParameters> ScalarRef<SP> {
+    fn new(node: ScalarNode<SP>) -> Self {
+        Self(Arc::new(node))
+    }
+
+    pub(crate) fn node(&self) -> &ScalarNode<SP> {
+        &self.0
+    }
+
+    /// Identifies the node: two references are equal if they point to the same node.
+    pub(crate) fn id(&self) -> usize {
+        Arc::as_ptr(&self.0).addr()
+    }
+}
 
 /// A scalar node (`s`) whose value has type `T`.
 ///
@@ -22,7 +46,7 @@ pub struct Scalar<SP: SessionParameters, T> {
 
 impl<SP: SessionParameters, T> Scalar<SP, T> {
     pub(crate) fn new(kind: ScalarKind<SP>) -> Self {
-        Self::from_node(Arc::new(ScalarNode {
+        Self::from_node(ScalarRef::new(ScalarNode {
             kind,
             dependencies: Vec::new(),
         }))
@@ -39,15 +63,27 @@ impl<SP: SessionParameters, T> Scalar<SP, T> {
         Self::from_node(self.node.clone())
     }
 
-    pub(crate) fn with_dependency(self, dependency: ScalarRef<SP>) -> Self {
-        let mut node = Arc::unwrap_or_clone(self.node);
+    /// Adds a dependency to a node that has not been used anywhere yet.
+    ///
+    /// If the node is already referenced by other nodes (as an argument or a dependency),
+    /// adding a dependency would require cloning it, which would create two nodes with the same slot name,
+    /// and the existing references would not see the dependency. So this is an error instead.
+    pub(crate) fn with_dependency(self, dependency: ScalarRef<SP>) -> Result<Self, RuntimeError> {
+        let node = Arc::try_unwrap(self.node.0).map_err(|node| {
+            RuntimeError::new(format!(
+                "Cannot add a dependency to node `{}`: it is already used by other nodes. \
+                Dependencies must be added right after the node is created.",
+                node.kind.name()
+            ))
+        })?;
+        let mut node = node;
         node.dependencies.push(dependency);
-        Self::from_node(Arc::new(node))
+        Ok(Self::from_node(ScalarRef::new(node)))
     }
 }
 
 #[derive_where(Debug, Clone)]
-pub struct ScalarNode<SP: SessionParameters> {
+pub(crate) struct ScalarNode<SP: SessionParameters> {
     pub(crate) kind: ScalarKind<SP>,
     /// Only scalar dependencies for now; `sent` will be added here later.
     pub(crate) dependencies: Vec<ScalarRef<SP>>,
@@ -63,4 +99,12 @@ pub(crate) enum ScalarKind<SP: SessionParameters> {
         function: ScalarFunction<SP>,
         args: Vec<ScalarRef<SP>>,
     },
+}
+
+impl<SP: SessionParameters> ScalarKind<SP> {
+    pub(crate) fn name(&self) -> &str {
+        match self {
+            Self::PublicInput { name } | Self::Compute { name, .. } => name,
+        }
+    }
 }

@@ -23,7 +23,7 @@ fn nonzero(x: &u64) -> Result<u64, UnattributableFailure> {
     }
 }
 
-pub(crate) fn graph<SP: SessionParameters>() -> Unattributable<Scalar<SP, u64>> {
+pub(crate) fn graph<SP: SessionParameters>() -> Result<Unattributable<Scalar<SP, u64>>, UnattributableFailure> {
     let modulus = public_input::<SP, u64>("modulus");
     let text = public_input::<SP, String>("text");
 
@@ -41,13 +41,17 @@ pub(crate) fn graph<SP: SessionParameters>() -> Unattributable<Scalar<SP, u64>> 
     let constant = compute_scalar_unattributable("constant", (), |()| Ok(1u64));
 
     // Dependencies: the result has the weaker of the two classes.
-    let doubled: Public<_> = doubled.when(&modulus);
-    let checked: Attributable<_> = checked.when(&doubled);
-    let doubled: Unattributable<_> = doubled.when(&parsed);
+    let doubled: Public<_> = doubled.when(&modulus)?;
+    let checked: Attributable<_> = checked.when(&doubled)?;
+    let doubled: Unattributable<_> = doubled.when(&parsed)?;
 
-    compute_scalar_unattributable("result", (&doubled, &checked, &parsed, &constant), |(d, c, p, k)| {
-        Ok(d.saturating_add(u64::try_from(*c).unwrap_or_default())
-            .saturating_add(*p)
-            .saturating_add(*k))
-    })
+    Ok(compute_scalar_unattributable(
+        "result",
+        (&doubled, &checked, &parsed, &constant),
+        |(d, c, p, k)| {
+            Ok(d.saturating_add(u64::try_from(*c).unwrap_or_default())
+                .saturating_add(*p)
+                .saturating_add(*k))
+        },
+    ))
 }

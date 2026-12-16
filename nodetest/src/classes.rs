@@ -16,7 +16,7 @@ use core::marker::PhantomData;
 use derive_where::derive_where;
 
 use crate::{
-    entities::SessionParameters,
+    entities::{RuntimeError, SessionParameters},
     nodes::{Scalar, ScalarRef},
     sealed,
 };
@@ -155,16 +155,17 @@ impl<C: Class, SP: SessionParameters, T> Classified<C, Scalar<SP, T>> {
     /// Adds a dependency: the node will not be computed until `dependency` is available.
     ///
     /// The result has the weaker of the two classes.
-    #[must_use]
-    pub fn when<D, M>(self, dependency: &Classified<D, M>) -> Classified<C::Output, Scalar<SP, T>>
+    ///
+    /// Fails if the node is already used by other nodes (as an argument or a dependency):
+    /// dependencies must be added before that, to avoid having several different nodes with the same output slot.
+    pub fn when<D, M>(self, dependency: &Classified<D, M>) -> Result<Classified<C::Output, Scalar<SP, T>>, RuntimeError>
     where
         D: Class,
         M: DependencyNode<SP>,
         C: Weaker<D>,
     {
-        Classified::new(
-            self.node
-                .with_dependency(sealed::DependencyNode::dependency_ref(&dependency.node)),
-        )
+        self.node
+            .with_dependency(sealed::DependencyNode::dependency_ref(&dependency.node))
+            .map(Classified::new)
     }
 }

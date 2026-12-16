@@ -3,18 +3,21 @@
 //! The baseline, which compiles:
 //!
 //! ```
-//! use ayatori::protocol_author_api::SessionParameters;
+//! use ayatori::protocol_author_api::{RuntimeError, SessionParameters};
 //! use nodetest::*;
 //!
-//! fn graph<SP: SessionParameters>() {
+//! fn graph<SP: SessionParameters>() -> Result<(), RuntimeError> {
 //!     let x = public_input::<SP, u64>("x");
 //!     let i = compute_scalar_public("i", &x, |x| Ok(*x));
 //!     let a = compute_scalar_attributable("a", (&x, &i), |(x, i)| Ok(*x + *i));
 //!     let u = compute_scalar_unattributable("u", (&x, &a), |(x, a)| Ok(*x + *a));
 //!     let _ = compute_scalar_unattributable("v", (&i, &a, &u), |(i, a, u)| Ok(*i + *a + *u));
-//!     let _: Attributable<_> = x.when(&a);
-//!     let _: Unattributable<_> = a.when(&u);
+//!     let p = compute_scalar_public("p", (), |()| Ok(1u64));
+//!     let _: Attributable<_> = p.when(&a)?;
+//!     let q = compute_scalar_attributable("q", (), |()| Ok(1u64));
+//!     let _: Unattributable<_> = q.when(&u)?;
 //!     let _: Unattributable<_> = i.cast::<Unatt>();
+//!     Ok(())
 //! }
 //! ```
 //!
@@ -76,7 +79,7 @@
 //! fn graph<SP: SessionParameters>() {
 //!     let x = public_input::<SP, u64>("x");
 //!     let u = compute_scalar_unattributable("u", &x, |x| Ok(*x));
-//!     let _: Public<_> = x.when(&u);
+//!     let _: Public<_> = x.when(&u).unwrap();
 //! }
 //! ```
 //!

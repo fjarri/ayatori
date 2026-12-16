@@ -19,6 +19,8 @@ mod entities;
 mod functions;
 mod nodes;
 mod sealed;
+#[cfg(test)]
+mod tests;
 
 pub use classes::{
     AtLeast, Att, Attributable, Class, Classified, DependencyNode, Pub, Public, Unatt, Unattributable, Weaker,
