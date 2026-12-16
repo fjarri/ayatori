@@ -3,12 +3,15 @@
 use alloc::string::String;
 
 use crate::{
-    Attributable, Infallible, Scalar, Unattributable, UnattributableFailure, compute_scalar_attributable,
+    Attributable, Infallible, Scalar, Unattributable, UnattributableFailure, When, compute_scalar_attributable,
     compute_scalar_infallible, compute_scalar_unattributable, entities::SessionParameters, public_input,
 };
 
 // Plain functions work as well as closures.
-#[expect(clippy::trivially_copy_pass_by_ref, reason = "functions receive their arguments by reference")]
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "functions receive their arguments by reference"
+)]
 fn nonzero(x: &u64) -> Result<u64, UnattributableFailure> {
     if *x == 0 {
         Err(UnattributableFailure::Failure("zero".into()))
@@ -35,10 +38,10 @@ pub(crate) fn graph<SP: SessionParameters>() -> Unattributable<Scalar<SP, u64>> 
     let parsed = compute_scalar_unattributable("parsed", &modulus, nonzero);
     let constant = compute_scalar_unattributable("constant", (), |()| Ok(1u64));
 
-    // Dependencies: same or stronger class than the node; to depend on a weaker node, cast the node first.
-    let doubled = doubled.when(&modulus);
-    let checked = checked.when(&doubled);
-    let doubled = doubled.into_unattributable().when(&parsed);
+    // Dependencies: the result has the weaker of the two classes.
+    let doubled: Infallible<_> = doubled.when(&modulus);
+    let checked: Attributable<_> = checked.when(&doubled);
+    let doubled: Unattributable<_> = doubled.when(&parsed);
 
     compute_scalar_unattributable("result", (&doubled, &checked, &parsed, &constant), |(d, c, p, k)| {
         Ok(d.saturating_add(u64::try_from(*c).unwrap_or_default())

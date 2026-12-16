@@ -21,7 +21,7 @@ mod example;
 mod functions;
 mod nodes;
 
-pub use classes::{Attributable, Infallible, Unattributable};
+pub use classes::{Attributable, Infallible, Unattributable, When};
 pub use constructors::{
     compute_scalar_attributable, compute_scalar_infallible, compute_scalar_unattributable, public_input,
 };

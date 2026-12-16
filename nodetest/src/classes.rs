@@ -9,8 +9,8 @@
 //! (`Provable` will go between `Infallible` and `Attributable`.)
 
 use crate::{
-    entities::SessionParameters,
-    functions::{AttributableArg, InfallibleArg, UnattributableArg},
+    entities::{Erasable, SessionParameters},
+    functions::UnattributableArg,
     nodes::Scalar,
 };
 
@@ -64,29 +64,40 @@ impl<N> Attributable<N> {
 }
 
 // A dependency can only prevent a node from being computed, so the class of a node with a dependency
-// is the weaker of the two. With the current three classes, `fail(c) = c`, so the dependency must simply
-// be castable to the node's class; to depend on something weaker, cast the node first.
+// is the weaker of the node's class and `fail(dependency's class)`.
+// With the current three classes `fail(c) = c`; once `Provable`/`p'` are added, the table below
+// will encode `fail(p') = p` as well.
 
-impl<SP: SessionParameters, T> Infallible<Scalar<SP, T>> {
+/// Adding a dependency to a node.
+///
+/// Implemented for every pair of classes; the result has the weaker of the two classes.
+pub trait When<D> {
+    /// The node with the dependency added.
+    type Output;
+
     /// Adds a dependency: the node will not be computed until `dependency` is available.
     #[must_use]
-    pub fn when(self, dependency: &impl InfallibleArg<SP>) -> Self {
-        Self(self.0.with_dependency(dependency.node()))
-    }
+    fn when(self, dependency: &D) -> Self::Output;
 }
 
-impl<SP: SessionParameters, T> Attributable<Scalar<SP, T>> {
-    /// Adds a dependency: the node will not be computed until `dependency` is available.
-    #[must_use]
-    pub fn when(self, dependency: &impl AttributableArg<SP>) -> Self {
-        Self(self.0.with_dependency(dependency.node()))
-    }
+macro_rules! impl_when {
+    ($node:ident, $dep:ident => $output:ident) => {
+        impl<SP: SessionParameters, T, U: Erasable> When<$dep<Scalar<SP, U>>> for $node<Scalar<SP, T>> {
+            type Output = $output<Scalar<SP, T>>;
+
+            fn when(self, dependency: &$dep<Scalar<SP, U>>) -> Self::Output {
+                $output(self.0.with_dependency(UnattributableArg::node(dependency)))
+            }
+        }
+    };
 }
 
-impl<SP: SessionParameters, T> Unattributable<Scalar<SP, T>> {
-    /// Adds a dependency: the node will not be computed until `dependency` is available.
-    #[must_use]
-    pub fn when(self, dependency: &impl UnattributableArg<SP>) -> Self {
-        Self(self.0.with_dependency(dependency.node()))
-    }
-}
+impl_when!(Infallible, Infallible => Infallible);
+impl_when!(Infallible, Attributable => Attributable);
+impl_when!(Infallible, Unattributable => Unattributable);
+impl_when!(Attributable, Infallible => Attributable);
+impl_when!(Attributable, Attributable => Attributable);
+impl_when!(Attributable, Unattributable => Unattributable);
+impl_when!(Unattributable, Infallible => Unattributable);
+impl_when!(Unattributable, Attributable => Unattributable);
+impl_when!(Unattributable, Unattributable => Unattributable);
