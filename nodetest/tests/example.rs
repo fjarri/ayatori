@@ -6,8 +6,8 @@ extern crate alloc;
 use alloc::string::String;
 
 use nodetest::{
-    Attributable, Public, Scalar, Unattributable, UnattributableFailure, compute_scalar_attributable,
-    compute_scalar_public, compute_scalar_unattributable, SessionParameters, public_input,
+    Attributable, Public, Scalar, SessionParameters, Unattributable, UnattributableFailure,
+    compute_scalar_attributable, compute_scalar_public, compute_scalar_unattributable, public_input,
 };
 
 // Plain functions work as well as closures.
