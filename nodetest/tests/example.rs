@@ -1,10 +1,13 @@
 //! Compile checks for class propagation.
+#![allow(unused)]
+
+extern crate alloc;
 
 use alloc::string::String;
 
-use crate::{
+use nodetest::{
     Attributable, Public, Scalar, Unattributable, UnattributableFailure, compute_scalar_attributable,
-    compute_scalar_public, compute_scalar_unattributable, entities::SessionParameters, public_input,
+    compute_scalar_public, compute_scalar_unattributable, SessionParameters, public_input,
 };
 
 // Plain functions work as well as closures.

@@ -16,8 +16,6 @@ mod classes;
 pub mod compile_checks;
 mod constructors;
 mod entities;
-#[cfg(test)]
-mod example;
 mod functions;
 mod nodes;
 mod sealed;
@@ -28,6 +26,6 @@ pub use classes::{
 pub use constructors::{
     compute_scalar_attributable, compute_scalar_public, compute_scalar_unattributable, public_input,
 };
-pub use entities::UnattributableFailure;
+pub use entities::{SessionParameters, UnattributableFailure};
 pub use functions::{ExtractArgs, ScalarArg, ScalarArgs};
 pub use nodes::Scalar;
