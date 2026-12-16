@@ -13,3 +13,5 @@ serde = { version = "1", default-features = false, features = ["alloc", "derive"
 tokio = { version = "1", default-features = false }
 derive-where = { version = "1.5", default-features = false, features = ["serde"] }
 itertools = "0.14"
+
+[lints]

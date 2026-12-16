@@ -54,7 +54,7 @@ pub struct ScalarNode<SP: SessionParameters> {
 }
 
 #[derive_where(Debug, Clone)]
-pub enum ScalarKind<SP: SessionParameters> {
+pub(crate) enum ScalarKind<SP: SessionParameters> {
     /// `public-data` leaf.
     PublicInput { name: String },
     /// `sf(s...) -> s`; the class of the function is recorded in `function`.
