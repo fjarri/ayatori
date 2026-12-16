@@ -72,7 +72,9 @@ pub trait Weaker<D: Class>: Class + sealed::Weaker<D> {
     type Output: Class;
 }
 
-/// `impl_weaker!(A, B => C)` means "A with the dependency B becomes C", where A, B, and C are provability classes.
+/// `impl_weaker!(A, B => C)` means "a node of class A with a dependency of class B becomes a node of class C",
+/// where A, B, and C are provability classes.
+/// Or, in the formalism terms, `C = weaker(A, fail(B)))`.
 macro_rules! impl_weaker {
     ($class:ident, $dep:ident => $output:ident) => {
         impl sealed::Weaker<$dep> for $class {}
