@@ -141,18 +141,15 @@ impl<C: Class, N> Classified<C, N> {
 }
 
 /// A node type that can be used as a dependency (only scalars for now; `sent` will be added later).
-pub trait DependencyNode<SP: SessionParameters>: sealed::DependencyNode {
-    #[doc(hidden)]
-    fn dependency_ref(&self) -> ScalarRef<SP>;
-}
+pub trait DependencyNode<SP: SessionParameters>: sealed::DependencyNode<SP> {}
 
-impl<SP: SessionParameters, T> sealed::DependencyNode for Scalar<SP, T> {}
-
-impl<SP: SessionParameters, T> DependencyNode<SP> for Scalar<SP, T> {
+impl<SP: SessionParameters, T> sealed::DependencyNode<SP> for Scalar<SP, T> {
     fn dependency_ref(&self) -> ScalarRef<SP> {
         self.node.clone()
     }
 }
+
+impl<SP: SessionParameters, T> DependencyNode<SP> for Scalar<SP, T> {}
 
 impl<C: Class, SP: SessionParameters, T> Classified<C, Scalar<SP, T>> {
     /// Adds a dependency: the node will not be computed until `dependency` is available.
@@ -165,6 +162,9 @@ impl<C: Class, SP: SessionParameters, T> Classified<C, Scalar<SP, T>> {
         M: DependencyNode<SP>,
         C: Weaker<D>,
     {
-        Classified::new(self.node.with_dependency(dependency.node.dependency_ref()))
+        Classified::new(
+            self.node
+                .with_dependency(sealed::DependencyNode::dependency_ref(&dependency.node)),
+        )
     }
 }

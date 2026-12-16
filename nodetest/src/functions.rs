@@ -145,15 +145,16 @@ impl_extract_args!(A1, A2, A3, A4, A5, A6, A7, A8);
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// A node usable as an argument where class `C` is required: a scalar node of class `C` or stronger.
-pub trait ScalarArg<SP: SessionParameters, C: Class>: sealed::ScalarArg {
+pub trait ScalarArg<SP: SessionParameters, C: Class>: sealed::ScalarArg<SP> {
     /// The type of the node's value.
     type Item: Erasable;
-
-    #[doc(hidden)]
-    fn node(&self) -> ScalarRef<SP>;
 }
 
-impl<C1: Class, N> sealed::ScalarArg for Classified<C1, N> {}
+impl<SP: SessionParameters, C1: Class, T> sealed::ScalarArg<SP> for Classified<C1, Scalar<SP, T>> {
+    fn node(&self) -> ScalarRef<SP> {
+        self.node.node.clone()
+    }
+}
 
 impl<SP, T, C, C1> ScalarArg<SP, C> for Classified<C1, Scalar<SP, T>>
 where
@@ -163,53 +164,46 @@ where
     C1: AtLeast<C>,
 {
     type Item = T;
-
-    fn node(&self) -> ScalarRef<SP> {
-        self.node.node.clone()
-    }
 }
 
 /// Arguments of a scalar function requiring class `C`: `()`, `&x`, or a tuple `(&x1, &x2, ...)`
 /// of scalar nodes of class `C` or stronger.
-pub trait ScalarArgs<SP: SessionParameters, C: Class>: sealed::ScalarArgs {
+pub trait ScalarArgs<SP: SessionParameters, C: Class>: sealed::ScalarArgs<SP> {
     /// The types of the arguments' values.
     type Types: ExtractArgs;
-
-    #[doc(hidden)]
-    fn nodes(self) -> Vec<ScalarRef<SP>>;
 }
 
-impl sealed::ScalarArgs for () {}
-
-impl<SP: SessionParameters, C: Class> ScalarArgs<SP, C> for () {
-    type Types = ();
-
+impl<SP: SessionParameters> sealed::ScalarArgs<SP> for () {
     fn nodes(self) -> Vec<ScalarRef<SP>> {
         Vec::new()
     }
 }
 
-impl<X: sealed::ScalarArg> sealed::ScalarArgs for &X {}
+impl<SP: SessionParameters, C: Class> ScalarArgs<SP, C> for () {
+    type Types = ();
+}
 
-impl<SP: SessionParameters, C: Class, X: ScalarArg<SP, C>> ScalarArgs<SP, C> for &X {
-    type Types = Single<X::Item>;
-
+impl<SP: SessionParameters, X: sealed::ScalarArg<SP>> sealed::ScalarArgs<SP> for &X {
     fn nodes(self) -> Vec<ScalarRef<SP>> {
         vec![self.node()]
     }
 }
 
+impl<SP: SessionParameters, C: Class, X: ScalarArg<SP, C>> ScalarArgs<SP, C> for &X {
+    type Types = Single<X::Item>;
+}
+
 macro_rules! impl_tuple_args {
     ($($ty:ident $var:ident),+) => {
-        impl<$($ty: sealed::ScalarArg),+> sealed::ScalarArgs for ($(&$ty,)+) {}
-
-        impl<SP: SessionParameters, C: Class, $($ty: ScalarArg<SP, C>),+> ScalarArgs<SP, C> for ($(&$ty,)+) {
-            type Types = ($($ty::Item,)+);
-
+        impl<SP: SessionParameters, $($ty: sealed::ScalarArg<SP>),+> sealed::ScalarArgs<SP> for ($(&$ty,)+) {
             fn nodes(self) -> Vec<ScalarRef<SP>> {
                 let ($($var,)+) = self;
                 vec![$($var.node()),+]
             }
+        }
+
+        impl<SP: SessionParameters, C: Class, $($ty: ScalarArg<SP, C>),+> ScalarArgs<SP, C> for ($(&$ty,)+) {
+            type Types = ($($ty::Item,)+);
         }
     };
 }
