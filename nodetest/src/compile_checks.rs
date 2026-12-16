@@ -8,15 +8,17 @@
 //!
 //! fn graph<SP: SessionParameters>() {
 //!     let x = public_input::<SP, u64>("x");
-//!     let i = compute_scalar_infallible("i", &x, |x| Ok(*x));
+//!     let i = compute_scalar_public("i", &x, |x| Ok(*x));
 //!     let a = compute_scalar_attributable("a", (&x, &i), |(x, i)| Ok(*x + *i));
 //!     let u = compute_scalar_unattributable("u", (&x, &a), |(x, a)| Ok(*x + *a));
 //!     let _ = compute_scalar_unattributable("v", (&i, &a, &u), |(i, a, u)| Ok(*i + *a + *u));
-//!     let _ = a.into_unattributable().when(&u);
+//!     let _: Attributable<_> = x.when(&a);
+//!     let _: Unattributable<_> = a.when(&u);
+//!     let _: Unattributable<_> = i.cast::<Unatt>();
 //! }
 //! ```
 //!
-//! An `Unattributable` argument to an infallible computation:
+//! An `Unattributable` argument to a public computation:
 //!
 //! ```compile_fail
 //! use ayatori::protocol_author_api::SessionParameters;
@@ -24,11 +26,11 @@
 //!
 //! fn graph<SP: SessionParameters>() {
 //!     let x = public_input::<SP, u64>("x").into_unattributable();
-//!     let _ = compute_scalar_infallible("i", &x, |x| Ok(*x));
+//!     let _ = compute_scalar_public("i", &x, |x| Ok(*x));
 //! }
 //! ```
 //!
-//! An `Attributable` argument to an infallible computation:
+//! An `Attributable` argument to a public computation:
 //!
 //! ```compile_fail
 //! use ayatori::protocol_author_api::SessionParameters;
@@ -36,7 +38,7 @@
 //!
 //! fn graph<SP: SessionParameters>() {
 //!     let x = public_input::<SP, u64>("x").into_attributable();
-//!     let _ = compute_scalar_infallible("i", &x, |x| Ok(*x));
+//!     let _ = compute_scalar_public("i", &x, |x| Ok(*x));
 //! }
 //! ```
 //!
@@ -61,11 +63,11 @@
 //!
 //! fn graph<SP: SessionParameters>() {
 //!     let x = public_input::<SP, u64>("x").into_unattributable();
-//!     let _: Infallible<Scalar<SP, u64>> = x.into();
+//!     let _ = x.cast::<Pub>();
 //! }
 //! ```
 //!
-//! Depending on a weaker node without casting the node first:
+//! A dependency on a weaker node weakens the node:
 //!
 //! ```compile_fail
 //! use ayatori::protocol_author_api::SessionParameters;
@@ -74,7 +76,7 @@
 //! fn graph<SP: SessionParameters>() {
 //!     let x = public_input::<SP, u64>("x");
 //!     let u = compute_scalar_unattributable("u", &x, |x| Ok(*x));
-//!     let _ = x.when(&u);
+//!     let _: Public<_> = x.when(&u);
 //! }
 //! ```
 //!
@@ -86,7 +88,7 @@
 //!
 //! fn graph<SP: SessionParameters>() {
 //!     let x = public_input::<SP, u64>("x");
-//!     let _ = compute_scalar_infallible("i", &x, |x: &u32| Ok(*x));
+//!     let _ = compute_scalar_public("i", &x, |x: &u32| Ok(*x));
 //! }
 //! ```
 //!
@@ -98,6 +100,37 @@
 //!
 //! fn graph<SP: SessionParameters>() {
 //!     let x = public_input::<SP, u64>("x");
-//!     let _: Infallible<Scalar<SP, u32>> = compute_scalar_infallible("i", &x, |x| Ok(*x));
+//!     let _: Public<Scalar<SP, u32>> = compute_scalar_public("i", &x, |x| Ok(*x));
+//! }
+//! ```
+//!
+//! Defining a new class (the class traits are sealed):
+//!
+//! ```compile_fail
+//! use nodetest::*;
+//!
+//! struct Mine;
+//! impl Class for Mine {}
+//! ```
+//!
+//! Extending the class order with a user type (allowed by the orphan rules, rejected by sealing):
+//!
+//! ```compile_fail
+//! use nodetest::*;
+//!
+//! struct Mine;
+//! impl AtLeast<Mine> for Unatt {}
+//! ```
+//!
+//! Implementing the argument traits:
+//!
+//! ```compile_fail
+//! use ayatori::protocol_author_api::SessionParameters;
+//! use nodetest::*;
+//!
+//! struct Laundered<SP: SessionParameters>(Unattributable<Scalar<SP, u64>>);
+//!
+//! impl<SP: SessionParameters> ScalarArg<SP, Pub> for Laundered<SP> {
+//!     type Item = u64;
 //! }
 //! ```

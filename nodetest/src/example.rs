@@ -3,8 +3,8 @@
 use alloc::string::String;
 
 use crate::{
-    Attributable, Infallible, Scalar, Unattributable, UnattributableFailure, When, compute_scalar_attributable,
-    compute_scalar_infallible, compute_scalar_unattributable, entities::SessionParameters, public_input,
+    Attributable, Public, Scalar, Unattributable, UnattributableFailure, compute_scalar_attributable,
+    compute_scalar_public, compute_scalar_unattributable, entities::SessionParameters, public_input,
 };
 
 // Plain functions work as well as closures.
@@ -24,11 +24,10 @@ pub(crate) fn graph<SP: SessionParameters>() -> Unattributable<Scalar<SP, u64>> 
     let modulus = public_input::<SP, u64>("modulus");
     let text = public_input::<SP, String>("text");
 
-    // Infallible in, infallible out; single argument without a tuple.
-    let doubled: Infallible<Scalar<SP, u64>> =
-        compute_scalar_infallible("doubled", &modulus, |m| Ok(m.saturating_mul(2)));
+    // Public in, public out; single argument without a tuple.
+    let doubled: Public<Scalar<SP, u64>> = compute_scalar_public("doubled", &modulus, |m| Ok(m.saturating_mul(2)));
 
-    // Attributable accepts infallible arguments.
+    // Attributable accepts public arguments.
     let checked: Attributable<Scalar<SP, usize>> =
         compute_scalar_attributable("checked", (&doubled, &text), |(d, t)| {
             Ok(usize::try_from(*d).unwrap_or_default().saturating_add(t.len()))
@@ -39,7 +38,7 @@ pub(crate) fn graph<SP: SessionParameters>() -> Unattributable<Scalar<SP, u64>> 
     let constant = compute_scalar_unattributable("constant", (), |()| Ok(1u64));
 
     // Dependencies: the result has the weaker of the two classes.
-    let doubled: Infallible<_> = doubled.when(&modulus);
+    let doubled: Public<_> = doubled.when(&modulus);
     let checked: Attributable<_> = checked.when(&doubled);
     let doubled: Unattributable<_> = doubled.when(&parsed);
 

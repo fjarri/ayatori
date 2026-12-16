@@ -3,25 +3,28 @@
 //! The scalar computation constructors are named after the class of the node they return
 //! (following the propagation rules for `sf` in the formalism):
 //!
-//! | constructor                      | arguments          | function error                              | result           |
-//! |----------------------------------|--------------------|---------------------------------------------|------------------|
-//! | [`compute_scalar_infallible`]     | `Infallible`       | `UnattributableError` (runtime/spurious)    | `Infallible`     |
-//! | [`compute_scalar_attributable`]   | `Attributable` (*) | `MaybeAttributableError<ThirdPartyError>`   | `Attributable`   |
-//! | [`compute_scalar_unattributable`] | any (*)            | `UnattributableFailure`                     | `Unattributable` |
+//! | constructor                       | arguments   | function error                              | result  |
+//! |-----------------------------------|-------------|---------------------------------------------|---------|
+//! | [`compute_scalar_public`]     | `Pub`       | `UnattributableError` (runtime/spurious)    | `Pub`   |
+//! | [`compute_scalar_attributable`]   | `Att` (*)   | `MaybeAttributableError<ThirdPartyError>`   | `Att`   |
+//! | [`compute_scalar_unattributable`] | any (*)     | `UnattributableFailure`                     | `Unatt` |
 //!
 //! (*) or stronger, implicitly cast.
 //!
-//! So an infallible function of `Attributable` arguments is created with `compute_scalar_attributable`
+//! The "public in, public out" rule is covered by [`compute_scalar_public`]: any function of public arguments
+//! goes there, and its failures are reported as runtime errors.
+//!
+//! An infallible function of `Attributable` arguments is created with `compute_scalar_attributable`
 //! (it just never returns an attributable error), and an attributable function of `Unattributable` arguments
 //! with `compute_scalar_unattributable`, since its failures can no longer be blamed on anyone.
 
 use crate::{
-    classes::{Attributable, Infallible, Unattributable},
+    classes::{Att, Attributable, Classified, Pub, Public, Unatt, Unattributable},
     entities::{
         Erasable, MaybeAttributableError, SessionParameters, ThirdPartyError, UnattributableError,
         UnattributableFailure,
     },
-    functions::{AttributableArgs, ExtractArgs, InfallibleArgs, ScalarFunction, UnattributableArgs, erase_scalar_fn},
+    functions::{ExtractArgs, ScalarArgs, ScalarFunction, erase_scalar_fn},
     nodes::{Scalar, ScalarKind},
 };
 
@@ -29,8 +32,8 @@ type Refs<'a, A> = <A as ExtractArgs>::Refs<'a>;
 
 /// A `public-data` leaf: a public input of the protocol.
 #[must_use]
-pub fn public_input<SP: SessionParameters, T: Erasable>(name: &str) -> Infallible<Scalar<SP, T>> {
-    Infallible(Scalar::new(ScalarKind::PublicInput { name: name.into() }))
+pub fn public_input<SP: SessionParameters, T: Erasable>(name: &str) -> Public<Scalar<SP, T>> {
+    Classified::new(Scalar::new(ScalarKind::PublicInput { name: name.into() }))
 }
 
 fn compute_scalar<SP: SessionParameters, R>(
@@ -45,38 +48,41 @@ fn compute_scalar<SP: SessionParameters, R>(
     })
 }
 
-/// `sf-inf(s...) -> s` with `Infallible` arguments.
-pub fn compute_scalar_infallible<SP, A, R, F>(name: &str, args: A, function: F) -> Infallible<Scalar<SP, R>>
+/// `sf(s...) -> s` with `Public` arguments ("public in, public out").
+///
+/// A function of public data alone cannot fail because of another party's behaviour,
+/// so any failure here is a runtime error (or a spurious one).
+pub fn compute_scalar_public<SP, A, R, F>(name: &str, args: A, function: F) -> Public<Scalar<SP, R>>
 where
     SP: SessionParameters,
-    A: InfallibleArgs<SP>,
+    A: ScalarArgs<SP, Pub>,
     R: Erasable,
     F: 'static + Send + Sync + for<'a> Fn(Refs<'a, A::Types>) -> Result<R, UnattributableError>,
 {
     let function = ScalarFunction::Infallible(erase_scalar_fn::<A::Types, _, _, _>(function));
-    Infallible(compute_scalar(name, args.nodes(), function))
+    Classified::new(compute_scalar(name, args.nodes(), function))
 }
 
 /// `sf-a(s...) -> s` (or `sf-inf`) with `Attributable` (or stronger) arguments.
 pub fn compute_scalar_attributable<SP, A, R, F>(name: &str, args: A, function: F) -> Attributable<Scalar<SP, R>>
 where
     SP: SessionParameters,
-    A: AttributableArgs<SP>,
+    A: ScalarArgs<SP, Att>,
     R: Erasable,
     F: 'static + Send + Sync + for<'a> Fn(Refs<'a, A::Types>) -> Result<R, MaybeAttributableError<ThirdPartyError<SP>>>,
 {
     let function = ScalarFunction::Attributable(erase_scalar_fn::<A::Types, _, _, _>(function));
-    Attributable(compute_scalar(name, args.nodes(), function))
+    Classified::new(compute_scalar(name, args.nodes(), function))
 }
 
 /// Any scalar function with arguments of any class.
 pub fn compute_scalar_unattributable<SP, A, R, F>(name: &str, args: A, function: F) -> Unattributable<Scalar<SP, R>>
 where
     SP: SessionParameters,
-    A: UnattributableArgs<SP>,
+    A: ScalarArgs<SP, Unatt>,
     R: Erasable,
     F: 'static + Send + Sync + for<'a> Fn(Refs<'a, A::Types>) -> Result<R, UnattributableFailure>,
 {
     let function = ScalarFunction::Unattributable(erase_scalar_fn::<A::Types, _, _, _>(function));
-    Unattributable(compute_scalar(name, args.nodes(), function))
+    Classified::new(compute_scalar(name, args.nodes(), function))
 }

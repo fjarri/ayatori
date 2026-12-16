@@ -1,12 +1,11 @@
 //! Typed positional function arguments and type-erased function storage.
 //!
 //! User functions receive their arguments as typed references, e.g. for arguments `(&a, &b)`
-//! with `a: Infallible<Scalar<SP, u32>>`, `b: Infallible<Scalar<SP, String>>`, the function takes `(&u32, &String)`.
+//! with `a: Public<Scalar<SP, u32>>`, `b: Public<Scalar<SP, String>>`, the function takes `(&u32, &String)`.
 //! Internally the function is wrapped into one taking a list of erased values in the same order.
 //!
-//! Which node classes are accepted is determined by the argument traits:
-//! [`InfallibleArgs`] only accept `Infallible` nodes, [`AttributableArgs`] accept `Infallible` and `Attributable`,
-//! and [`UnattributableArgs`] accept all three (that is, arguments are implicitly cast to the required class).
+//! Which node classes are accepted is determined by [`ScalarArgs<SP, C>`]: nodes of class `C` or any stronger one
+//! (that is, arguments are implicitly cast to the required class).
 
 use alloc::{sync::Arc, vec, vec::Vec};
 use core::{
@@ -18,12 +17,13 @@ use core::{
 use derive_where::derive_where;
 
 use crate::{
-    classes::{Attributable, Infallible, Unattributable},
+    classes::{AtLeast, Class, Classified},
     entities::{
         Erasable, MaybeAttributableError, RuntimeError, SessionParameters, ThirdPartyError, UnattributableError,
         UnattributableFailure, Value,
     },
     nodes::{Scalar, ScalarRef},
+    sealed,
 };
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -144,68 +144,66 @@ impl_extract_args!(A1, A2, A3, A4, A5, A6, A7, A8);
 // Class-restricted arguments
 // ---------------------------------------------------------------------------------------------------------------------
 
-macro_rules! define_class_args {
-    (
-        $(#[$arg_meta:meta])* $arg_trait:ident,
-        $(#[$args_meta:meta])* $args_trait:ident,
-        [$($wrapper:ident),+]
-    ) => {
-        $(#[$arg_meta])*
-        pub trait $arg_trait<SP: SessionParameters> {
-            /// The type of the node's value.
-            type Item: Erasable;
+/// A node usable as an argument where class `C` is required: a scalar node of class `C` or stronger.
+pub trait ScalarArg<SP: SessionParameters, C: Class>: sealed::ScalarArg {
+    /// The type of the node's value.
+    type Item: Erasable;
 
-            #[doc(hidden)]
-            fn node(&self) -> ScalarRef<SP>;
-        }
+    #[doc(hidden)]
+    fn node(&self) -> ScalarRef<SP>;
+}
 
-        $(
-            impl<SP: SessionParameters, T: Erasable> $arg_trait<SP> for $wrapper<Scalar<SP, T>> {
-                type Item = T;
+impl<C1: Class, N> sealed::ScalarArg for Classified<C1, N> {}
 
-                fn node(&self) -> ScalarRef<SP> {
-                    self.0.strong_ref().node
-                }
-            }
-        )+
+impl<SP, T, C, C1> ScalarArg<SP, C> for Classified<C1, Scalar<SP, T>>
+where
+    SP: SessionParameters,
+    T: Erasable,
+    C: Class,
+    C1: AtLeast<C>,
+{
+    type Item = T;
 
-        $(#[$args_meta])*
-        pub trait $args_trait<SP: SessionParameters> {
-            /// The types of the arguments' values.
-            type Types: ExtractArgs;
+    fn node(&self) -> ScalarRef<SP> {
+        self.node.node.clone()
+    }
+}
 
-            #[doc(hidden)]
-            fn nodes(self) -> Vec<ScalarRef<SP>>;
-        }
+/// Arguments of a scalar function requiring class `C`: `()`, `&x`, or a tuple `(&x1, &x2, ...)`
+/// of scalar nodes of class `C` or stronger.
+pub trait ScalarArgs<SP: SessionParameters, C: Class>: sealed::ScalarArgs {
+    /// The types of the arguments' values.
+    type Types: ExtractArgs;
 
-        impl<SP: SessionParameters> $args_trait<SP> for () {
-            type Types = ();
+    #[doc(hidden)]
+    fn nodes(self) -> Vec<ScalarRef<SP>>;
+}
 
-            fn nodes(self) -> Vec<ScalarRef<SP>> {
-                Vec::new()
-            }
-        }
+impl sealed::ScalarArgs for () {}
 
-        impl<SP: SessionParameters, X: $arg_trait<SP>> $args_trait<SP> for &X {
-            type Types = Single<X::Item>;
+impl<SP: SessionParameters, C: Class> ScalarArgs<SP, C> for () {
+    type Types = ();
 
-            fn nodes(self) -> Vec<ScalarRef<SP>> {
-                vec![self.node()]
-            }
-        }
+    fn nodes(self) -> Vec<ScalarRef<SP>> {
+        Vec::new()
+    }
+}
 
-        define_class_args!(@tuple $arg_trait, $args_trait, X1 x1);
-        define_class_args!(@tuple $arg_trait, $args_trait, X1 x1, X2 x2);
-        define_class_args!(@tuple $arg_trait, $args_trait, X1 x1, X2 x2, X3 x3);
-        define_class_args!(@tuple $arg_trait, $args_trait, X1 x1, X2 x2, X3 x3, X4 x4);
-        define_class_args!(@tuple $arg_trait, $args_trait, X1 x1, X2 x2, X3 x3, X4 x4, X5 x5);
-        define_class_args!(@tuple $arg_trait, $args_trait, X1 x1, X2 x2, X3 x3, X4 x4, X5 x5, X6 x6);
-        define_class_args!(@tuple $arg_trait, $args_trait, X1 x1, X2 x2, X3 x3, X4 x4, X5 x5, X6 x6, X7 x7);
-        define_class_args!(@tuple $arg_trait, $args_trait, X1 x1, X2 x2, X3 x3, X4 x4, X5 x5, X6 x6, X7 x7, X8 x8);
-    };
+impl<X: sealed::ScalarArg> sealed::ScalarArgs for &X {}
 
-    (@tuple $arg_trait:ident, $args_trait:ident, $($ty:ident $var:ident),+) => {
-        impl<SP: SessionParameters, $($ty: $arg_trait<SP>),+> $args_trait<SP> for ($(&$ty,)+) {
+impl<SP: SessionParameters, C: Class, X: ScalarArg<SP, C>> ScalarArgs<SP, C> for &X {
+    type Types = Single<X::Item>;
+
+    fn nodes(self) -> Vec<ScalarRef<SP>> {
+        vec![self.node()]
+    }
+}
+
+macro_rules! impl_tuple_args {
+    ($($ty:ident $var:ident),+) => {
+        impl<$($ty: sealed::ScalarArg),+> sealed::ScalarArgs for ($(&$ty,)+) {}
+
+        impl<SP: SessionParameters, C: Class, $($ty: ScalarArg<SP, C>),+> ScalarArgs<SP, C> for ($(&$ty,)+) {
             type Types = ($($ty::Item,)+);
 
             fn nodes(self) -> Vec<ScalarRef<SP>> {
@@ -216,27 +214,11 @@ macro_rules! define_class_args {
     };
 }
 
-define_class_args!(
-    /// A node usable where an `Infallible` node is required.
-    InfallibleArg,
-    /// Arguments of an `sf-inf` function: `()`, `&x`, or a tuple `(&x1, &x2, ...)` of `Infallible` nodes.
-    InfallibleArgs,
-    [Infallible]
-);
-
-define_class_args!(
-    /// A node usable where an `Attributable` node is required (that is, `Infallible` or `Attributable`).
-    AttributableArg,
-    /// Arguments of an `sf-a` function: `()`, `&x`, or a tuple `(&x1, &x2, ...)`
-    /// of `Infallible` or `Attributable` nodes.
-    AttributableArgs,
-    [Infallible, Attributable]
-);
-
-define_class_args!(
-    /// A node usable where an `Unattributable` node is required (that is, a node of any class).
-    UnattributableArg,
-    /// Arguments of an `sf-u` function: `()`, `&x`, or a tuple `(&x1, &x2, ...)` of nodes of any class.
-    UnattributableArgs,
-    [Infallible, Attributable, Unattributable]
-);
+impl_tuple_args!(X1 x1);
+impl_tuple_args!(X1 x1, X2 x2);
+impl_tuple_args!(X1 x1, X2 x2, X3 x3);
+impl_tuple_args!(X1 x1, X2 x2, X3 x3, X4 x4);
+impl_tuple_args!(X1 x1, X2 x2, X3 x3, X4 x4, X5 x5);
+impl_tuple_args!(X1 x1, X2 x2, X3 x3, X4 x4, X5 x5, X6 x6);
+impl_tuple_args!(X1 x1, X2 x2, X3 x3, X4 x4, X5 x5, X6 x6, X7 x7);
+impl_tuple_args!(X1 x1, X2 x2, X3 x3, X4 x4, X5 x5, X6 x6, X7 x7, X8 x8);

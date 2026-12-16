@@ -20,14 +20,14 @@ mod entities;
 mod example;
 mod functions;
 mod nodes;
+mod sealed;
 
-pub use classes::{Attributable, Infallible, Unattributable, When};
+pub use classes::{
+    AtLeast, Att, Attributable, Class, Classified, DependencyNode, Pub, Public, Unatt, Unattributable, Weaker,
+};
 pub use constructors::{
-    compute_scalar_attributable, compute_scalar_infallible, compute_scalar_unattributable, public_input,
+    compute_scalar_attributable, compute_scalar_public, compute_scalar_unattributable, public_input,
 };
 pub use entities::UnattributableFailure;
-pub use functions::{
-    AttributableArg, AttributableArgs, ExtractArgs, InfallibleArg, InfallibleArgs, UnattributableArg,
-    UnattributableArgs,
-};
+pub use functions::{ExtractArgs, ScalarArg, ScalarArgs};
 pub use nodes::Scalar;

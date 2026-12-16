@@ -12,7 +12,7 @@ pub(crate) type ScalarRef<SP> = Arc<ScalarNode<SP>>;
 /// A scalar node (`s`) whose value has type `T`.
 ///
 /// Never handed to the user bare: it is always wrapped in one of the class newtypes
-/// ([`Infallible`](crate::Infallible), [`Attributable`](crate::Attributable),
+/// ([`Public`](crate::Public), [`Attributable`](crate::Attributable),
 /// [`Unattributable`](crate::Unattributable)).
 #[derive_where(Debug)]
 pub struct Scalar<SP: SessionParameters, T> {

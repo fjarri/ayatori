@@ -1,103 +1,167 @@
 //! Failure classes of nodes.
 //!
-//! Every node the user gets is wrapped in one of the class newtypes.
-//! The wrapped node cannot be extracted, and the newtypes can only be created by the constructors
-//! in this crate, so the class of a node cannot be forged.
+//! Every node the user gets is wrapped in [`Classified`], parametrized by a class marker:
+//! [`Pub`] (public), [`Att`] (attributable) or [`Unatt`] (unattributable).
+//! `p` (provable) and `p'` (provable, not reproducible) will go between `Pub` and `Att`.
 //!
-//! The classes are ordered `Infallible > Attributable > Unattributable`;
-//! a node can be cast to any weaker class (`From`/`into_*`), but never to a stronger one.
-//! (`Provable` will go between `Infallible` and `Attributable`.)
+//! The wrapped node cannot be extracted, `Classified` can only be created by the constructors
+//! in this crate, and all the class traits are sealed, so the class of a node cannot be forged.
+//!
+//! The classes are ordered `Pub > Att > Unatt`. [`AtLeast`] encodes this order
+//! (it is used for casts and to accept arguments of stronger classes), and [`Weaker`] gives
+//! the weaker of two classes (used for dependencies).
+
+use core::marker::PhantomData;
+
+use derive_where::derive_where;
 
 use crate::{
-    entities::{Erasable, SessionParameters},
-    functions::UnattributableArg,
-    nodes::Scalar,
+    entities::SessionParameters,
+    nodes::{Scalar, ScalarRef},
+    sealed,
 };
 
-/// A node whose subgraph cannot fail (except for runtime and spurious errors).
-#[derive(Debug)]
-pub struct Infallible<N>(pub(crate) N);
+/// A failure class marker.
+pub trait Class: sealed::Class + 'static {}
 
-/// A node whose subgraph can only fail in a way attributable to a specific party.
-#[derive(Debug)]
-pub struct Attributable<N>(pub(crate) N);
-
-/// A node whose subgraph can fail in a way that cannot be attributed to a specific party.
-#[derive(Debug)]
-pub struct Unattributable<N>(pub(crate) N);
-
-impl<N> From<Infallible<N>> for Attributable<N> {
-    fn from(source: Infallible<N>) -> Self {
-        Self(source.0)
-    }
-}
-
-impl<N> From<Infallible<N>> for Unattributable<N> {
-    fn from(source: Infallible<N>) -> Self {
-        Self(source.0)
-    }
-}
-
-impl<N> From<Attributable<N>> for Unattributable<N> {
-    fn from(source: Attributable<N>) -> Self {
-        Self(source.0)
-    }
-}
-
-impl<N> Infallible<N> {
-    /// Casts to a weaker class.
-    pub fn into_attributable(self) -> Attributable<N> {
-        self.into()
-    }
-
-    /// Casts to a weaker class.
-    pub fn into_unattributable(self) -> Unattributable<N> {
-        self.into()
-    }
-}
-
-impl<N> Attributable<N> {
-    /// Casts to a weaker class.
-    pub fn into_unattributable(self) -> Unattributable<N> {
-        self.into()
-    }
-}
-
-// A dependency can only prevent a node from being computed, so the class of a node with a dependency
-// is the weaker of the node's class and `fail(dependency's class)`.
-// With the current three classes `fail(c) = c`; once `Provable`/`p'` are added, the table below
-// will encode `fail(p') = p` as well.
-
-/// Adding a dependency to a node.
+/// The class of nodes computed from public data only (`pub`).
 ///
-/// Implemented for every pair of classes; the result has the weaker of the two classes.
-pub trait When<D> {
-    /// The node with the dependency added.
-    type Output;
+/// No failure can occur in the subgraph (a failure of a function of public data is a misconfiguration,
+/// that is a runtime error), and the value is reproducible.
+#[derive(Debug, Clone, Copy)]
+pub struct Pub;
 
-    /// Adds a dependency: the node will not be computed until `dependency` is available.
-    #[must_use]
-    fn when(self, dependency: &D) -> Self::Output;
+/// The class of nodes whose subgraph can only fail in a way attributable to a specific party.
+#[derive(Debug, Clone, Copy)]
+pub struct Att;
+
+/// The class of nodes whose subgraph can fail in a way that cannot be attributed to a specific party.
+#[derive(Debug, Clone, Copy)]
+pub struct Unatt;
+
+impl sealed::Class for Pub {}
+impl sealed::Class for Att {}
+impl sealed::Class for Unatt {}
+impl Class for Pub {}
+impl Class for Att {}
+impl Class for Unatt {}
+
+/// `Self` promises at least as much as `T` (that is, `Self` is `T` or a stronger class).
+pub trait AtLeast<T: Class>: Class + sealed::AtLeast<T> {}
+
+macro_rules! impl_at_least {
+    ($class:ident: $($target:ident),+) => {
+        $(
+            impl sealed::AtLeast<$target> for $class {}
+            impl AtLeast<$target> for $class {}
+        )+
+    };
 }
 
-macro_rules! impl_when {
-    ($node:ident, $dep:ident => $output:ident) => {
-        impl<SP: SessionParameters, T, U: Erasable> When<$dep<Scalar<SP, U>>> for $node<Scalar<SP, T>> {
-            type Output = $output<Scalar<SP, T>>;
+impl_at_least!(Pub: Pub, Att, Unatt);
+impl_at_least!(Att: Att, Unatt);
+impl_at_least!(Unatt: Unatt);
 
-            fn when(self, dependency: &$dep<Scalar<SP, U>>) -> Self::Output {
-                $output(self.0.with_dependency(UnattributableArg::node(dependency)))
-            }
+/// The class of a node that has a dependency of class `D`.
+///
+/// A dependency can only prevent a node from being computed, so the result is the weaker of `Self`
+/// and `fail(D)`. With the current three classes `fail(c) = c`; once `Provable` and `p'` are added,
+/// this table will also encode `fail(p') = p`.
+pub trait Weaker<D: Class>: Class + sealed::Weaker<D> {
+    /// The resulting class.
+    type Output: Class;
+}
+
+macro_rules! impl_weaker {
+    ($class:ident, $dep:ident => $output:ident) => {
+        impl sealed::Weaker<$dep> for $class {}
+        impl Weaker<$dep> for $class {
+            type Output = $output;
         }
     };
 }
 
-impl_when!(Infallible, Infallible => Infallible);
-impl_when!(Infallible, Attributable => Attributable);
-impl_when!(Infallible, Unattributable => Unattributable);
-impl_when!(Attributable, Infallible => Attributable);
-impl_when!(Attributable, Attributable => Attributable);
-impl_when!(Attributable, Unattributable => Unattributable);
-impl_when!(Unattributable, Infallible => Unattributable);
-impl_when!(Unattributable, Attributable => Unattributable);
-impl_when!(Unattributable, Unattributable => Unattributable);
+impl_weaker!(Pub, Pub => Pub);
+impl_weaker!(Pub, Att => Att);
+impl_weaker!(Pub, Unatt => Unatt);
+impl_weaker!(Att, Pub => Att);
+impl_weaker!(Att, Att => Att);
+impl_weaker!(Att, Unatt => Unatt);
+impl_weaker!(Unatt, Pub => Unatt);
+impl_weaker!(Unatt, Att => Unatt);
+impl_weaker!(Unatt, Unatt => Unatt);
+
+/// A node `N` of class `C`.
+#[derive_where(Debug; N)]
+pub struct Classified<C: Class, N> {
+    pub(crate) node: N,
+    class: PhantomData<C>,
+}
+
+/// A public node.
+pub type Public<N> = Classified<Pub, N>;
+
+/// An attributable node.
+pub type Attributable<N> = Classified<Att, N>;
+
+/// An unattributable node.
+pub type Unattributable<N> = Classified<Unatt, N>;
+
+impl<C: Class, N> Classified<C, N> {
+    pub(crate) fn new(node: N) -> Self {
+        Self {
+            node,
+            class: PhantomData,
+        }
+    }
+
+    /// Casts to a weaker (or the same) class.
+    pub fn cast<T: Class>(self) -> Classified<T, N>
+    where
+        C: AtLeast<T>,
+    {
+        Classified::new(self.node)
+    }
+
+    /// Casts to [`Att`].
+    pub fn into_attributable(self) -> Attributable<N>
+    where
+        C: AtLeast<Att>,
+    {
+        self.cast()
+    }
+
+    /// Casts to [`Unatt`].
+    pub fn into_unattributable(self) -> Unattributable<N> {
+        Classified::new(self.node)
+    }
+}
+
+/// A node type that can be used as a dependency (only scalars for now; `sent` will be added later).
+pub trait DependencyNode<SP: SessionParameters>: sealed::DependencyNode {
+    #[doc(hidden)]
+    fn dependency_ref(&self) -> ScalarRef<SP>;
+}
+
+impl<SP: SessionParameters, T> sealed::DependencyNode for Scalar<SP, T> {}
+
+impl<SP: SessionParameters, T> DependencyNode<SP> for Scalar<SP, T> {
+    fn dependency_ref(&self) -> ScalarRef<SP> {
+        self.node.clone()
+    }
+}
+
+impl<C: Class, SP: SessionParameters, T> Classified<C, Scalar<SP, T>> {
+    /// Adds a dependency: the node will not be computed until `dependency` is available.
+    ///
+    /// The result has the weaker of the two classes.
+    #[must_use]
+    pub fn when<D, M>(self, dependency: &Classified<D, M>) -> Classified<C::Output, Scalar<SP, T>>
+    where
+        D: Class,
+        M: DependencyNode<SP>,
+        C: Weaker<D>,
+    {
+        Classified::new(self.node.with_dependency(dependency.node.dependency_ref()))
+    }
+}
