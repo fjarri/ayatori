@@ -117,13 +117,13 @@ So two calls of the same protocol with different prefixes never clash, and neith
 
 ## Randomness
 
-In the [previous chapter](./formalism.md) the RNG is part of `secret-data`: a `p'[s]` leaf that functions take as an ordinary scalar argument, such as `sf_rng(secret-data)`.
+In the [previous chapter](./formalism.md) the RNG is part of `secret-data`: an `opq[s]` leaf that functions take as an ordinary scalar argument, such as `sf_rng(secret-data)`.
 This silently assumes that every function using it (including every call of a mapping function with different IDs) gets randomness of its own, as if the RNG were seeded anew on every use.
 An ordinary scalar node does not behave like that: it has one value, stored in its slot once and passed by reference to every function that uses it.
 Several functions sharing one RNG state would need mutable access to it, which would force them to run one after another and make the results depend on the order in which they run.
 
 So in code the RNG is a separate node type, `Rng`, passed to the protocol's `build()` together with the other inputs.
-For the purposes of provability propagation it is a regular `p'[s]` leaf (it has the class `Opq`, opaque), and it can be used as an argument of any function that accepts `p'` (or weaker) arguments.
+For the purposes of provability propagation it is a regular `opq[s]` leaf (it has the class `Opq`, opaque), and it can be used as an argument of any function that accepts `opq` (or weaker) arguments.
 What differs is its value:
 
 - the RNG node's slot holds an **RNG source**, created from the RNG the user passes to the session;
@@ -133,7 +133,7 @@ That is, the RNG is a scalar node that does not have the same value on every use
 
 The RNG for a call is derived deterministically from the source and the identity of the call: the slot name of the node being computed (and, for a mapping function, the ID of the entry being computed).
 This gives every call an independent stream regardless of how the calls are scheduled, and makes a whole session reproducible from a single seed in development settings.
-Since nothing built on a `p'` node can lead to a provable failure, evidence verification never needs to recompute a value derived from the RNG, so this reproducibility is only a convenience for development, not a security requirement.
+Since nothing built on an `opq` node can lead to a provable failure, evidence verification never needs to recompute a value derived from the RNG, so this reproducibility is only a convenience for development, not a security requirement.
 
 <!-- TODO: the derivation requires something like `SP::Rng: SeedableRng`, and a hash/KDF to derive child seeds. -->
 
@@ -171,7 +171,7 @@ Classes:
 
 - Serializing and signing cannot fail, so `serialize-and-sign-scalar` and `serialize-and-sign-mapping` are `sf-inf` and `mf-inf` correspondingly, with normal provability propagation.
 - `sent-bc|L` and `sent-all|L` are `sent` nodes and follow the formalism's rule: their class is `fail(w)`.
-  `send_all` turns the internal `sent-dm|L` mapping directly into a `sent` node; it waits for all of `P` like a `collect`, but since a `sent` node has no value, the `collect` rule (`p` becomes `p'`) does not apply.
+  `send_all` turns the internal `sent-dm|L` mapping directly into a `sent` node; it waits for all of `P` like a `collect`, but since a `sent` node has no value, the `collect` rule (`prov` becomes `opq`) does not apply.
 - `sent-dm|L` is an internal mapping with `()` values, of class `fail(w)` as well.
 
 `serialize-and-sign-scalar` and `serialize-and-sign-mapping` serialize the given value (the scalar, or the entry of the mapping for the given destination), attach the metadata to it, and sign the whole package.
@@ -224,7 +224,7 @@ Before saving, we check whether that entry is already occupied:
 Otherwise the verified value is saved, along with the message ID (to be reported if a duplicate arrives later).
 
 **3. Entering the graph.**
-This is how a received value enters the protocol graph: as an entry of the `receive-verified|L` leaf node, which is a `p[m]` mapping of verified signed values.
+This is how a received value enters the protocol graph: as an entry of the `receive-verified|L` leaf node, which is a `prov[m]` mapping of verified signed values.
 It is followed by an internal `mf-a` node `deserialize-and-check`, which checks:
 
 - that the destination matches the kind of the channel: `Some` for a direct message, `None` for a broadcast (the signer may have signed a value of the wrong kind; unlike the checks in preprocessing, this is the signer's fault and is provable);
@@ -238,8 +238,8 @@ If one of the checks fails, the failure is blamed on the signer, and, like for a
 From the user's point of view, `receive-broadcast-message(L)` or `receive-direct-message(L)` get expanded into:
 
 ```ignore
-signed-remote|L: p[m] = receive-verified(L)
-received|L:      p[m] = deserialize-and-check(signed-remote(L), is_direct)
+signed-remote|L: prov[m] = receive-verified(L)
+received|L:      prov[m] = deserialize-and-check(signed-remote(L), is_direct)
 ```
 
 where `is_direct` is a boolean parameter fixed at build time, declaring whether a destination is expected in the metadata.
@@ -262,7 +262,7 @@ The idea is that a `fwd` node is simply the `signed-remote(L)` node, i.e. the re
 `receive-forwardable(L_original)` expands to
 
 ```ignore
-signed-remote|L_original: p[m] = receive-verified(L_original)
+signed-remote|L_original: prov[m] = receive-verified(L_original)
 ```
 
 with the node wrapped in a marker type (to assert that it can only be used in `unpack-forwardable` or `send-forwarded`).
@@ -270,14 +270,14 @@ with the node wrapped in a marker type (to assert that it can only be used in `u
 `unpack-forwardable(fwd)`, correspondingly, expands to
 
 ```ignore
-received|L_original: p[m] = deserialize-and-check(fwd, is_direct=true)
+received|L_original: prov[m] = deserialize-and-check(fwd, is_direct=true)
 ```
 
 `send-forwarded(L_forwarded, fwd, P_senders, P_destinations)` collects the signed values from all of `P_senders` and broadcasts the collection:
 
 ```ignore
-collected|signed-remote|L_original: p'[s] = collect(fwd, P_senders)
-sent-bc|L_forwarded:                p[sent] = send-broadcast-message(L_forwarded, collected|signed-remote|L_original, P_destinations)
+collected|signed-remote|L_original: opq[s] = collect(fwd, P_senders)
+sent-bc|L_forwarded:                prov[sent] = send-broadcast-message(L_forwarded, collected|signed-remote|L_original, P_destinations)
 ```
 
 (the second line expands further, as described in [Sending messages](#sending-messages)).
@@ -286,18 +286,18 @@ Since `collect` keeps the full slot name of its argument, collecting `unpack-for
 `receive-forwarded(L_forwarded, L_original, P_senders, Q_forwarders)` expands to:
 
 ```ignore
-received|L_forwarded:           p[m]  = receive-broadcast-message(L_forwarded)
-verified-forward|L_forwarded:   p[m]  = check-forwarded(received|L_forwarded, L_original, P_senders)  // mf-a
-collected|verified-forward|L_forwarded: p'[s] = collect(verified-forward|L_forwarded, Q_forwarders)
-transposed-forward|L_forwarded: p[m]  = transpose-forwarded(collected|verified-forward|L_forwarded)  // see below
-received-forward|L_forwarded:   p[m]  = deserialize-and-check-forwarded(transposed-forward|L_forwarded)  // mf-a
+received|L_forwarded:           prov[m]  = receive-broadcast-message(L_forwarded)
+verified-forward|L_forwarded:   prov[m]  = check-forwarded(received|L_forwarded, L_original, P_senders)  // mf-a
+collected|verified-forward|L_forwarded: opq[s] = collect(verified-forward|L_forwarded, Q_forwarders)
+transposed-forward|L_forwarded: prov[m]  = transpose-forwarded(collected|verified-forward|L_forwarded)  // see below
+received-forward|L_forwarded:   prov[m]  = deserialize-and-check-forwarded(transposed-forward|L_forwarded)  // mf-a
 ```
 
 - `check-forwarded`, for the forwarder `b`, runs the same checks as the preprocessing function on each forwarded value, but this time a failure is provably attributable to `b`, since `b` signed the bundle.
   In addition it checks that the label of every value is `L_original`, that every destination is `b`, and that the set of signers is exactly `P_senders` (one value each).
 - `transpose-forwarded` converts the map `forwarder -> sender -> value` into `sender -> forwarder -> value`.
-  This is neither an `sf` nor an `mf` in the sense of the formalism (it turns a scalar into a mapping), and its class does not follow from the generic rules: by them it would be `p'`.
-  It is `p` because every entry `[c]` consists only of values signed by `c`, so it can be included in evidence against `c` as is.
+  This is neither an `sf` nor an `mf` in the sense of the formalism (it turns a scalar into a mapping), and its class does not follow from the generic rules: by them it would be `opq`.
+  It is `prov` because every entry `[c]` consists only of values signed by `c`, so it can be included in evidence against `c` as is.
   That is, when `ayatori` collects evidence for a failure, `transposed-forward` is treated as a leaf, just like `signed-remote`.
 - `deserialize-and-check-forwarded` is an `mf-a` function similar to `deserialize-and-check` (with `is_direct=true`), but working with a map `forwarder -> signed value` instead of a single signed value.
   The result `m[c][b]` is "what `c` sent to `b`, as reported by `b`".

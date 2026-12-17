@@ -66,7 +66,7 @@ Things to note:
 - `when sent_x` is a *dependency*: `result` does not use the value of `sent_x`, but is not computed until `sent_x` is available (that is, until our own contribution has been sent out).
 - If `mf_check_range` fails for some `id`, the failure is caused by the message party `id` sent, so it can be blamed on `id`.
   Moreover, since the message is signed and the check only depends on public data, anyone can re-run the check on that message and confirm the blame.
-  We will say that the graph of `x_valid` and nodes leading to it is **provable** (`p[m]`), and the rest of the chapter makes this precise. (In fact, the whole graph of `result` is provable as well)
+  We will say that the graph of `x_valid` and nodes leading to it is **provable** (`prov[m]`), and the rest of the chapter makes this precise. (In fact, the whole graph of `result` is provable as well)
 
 
 ## Node types
@@ -263,7 +263,7 @@ There is no separate "provable" kind of function: whether an attributable failur
 ### Protocol graphs by failure kind
 
 A node, together with the subgraph that computes it, is assigned a **class**.
-We write the class with the node type in brackets, e.g. `p[m]` is "a mapping node of class `p`".
+We write the class with the node type in brackets, e.g. `prov[m]` is "a mapping node of class `prov`".
 
 Two properties of a node determine its class:
 
@@ -277,21 +277,21 @@ The classes are:
 - `pub[]` (**public**): no failure can occur in the subgraph, and the value is reproducible.
   Since every message from another party can be invalid, such a node can only be computed from `public-data`.
   Anything computed purely from public data could also have been computed before the protocol started, so in practice `pub` nodes are mostly the public data itself.
-- `p[]` (**provable**): every failure that can occur in the subgraph can be attributed to a specific party, with evidence that a third party can verify given the public data; and the value is reproducible.
-- `p'[]` (**opaque**: provable, but not reproducible): every failure in the subgraph is provable, but the value is not reproducible (a verifier cannot see through it to recompute it).
+- `prov[]` (**provable**): every failure that can occur in the subgraph can be attributed to a specific party, with evidence that a third party can verify given the public data; and the value is reproducible.
+- `opq[]` (**opaque**: provable, but not reproducible): every failure in the subgraph is provable, but the value is not reproducible (a verifier cannot see through it to recompute it).
   The node stays provable only as long as nothing fallible is built on top of it: if a later function fails because of this value, a verifier cannot re-run that function, because it cannot recompute its input.
-- `a[]` (**attributable**): every failure that can occur can be attributed to a specific party, but for some of them we cannot construct evidence that a third party can verify.
-- `u[]` (**unattributable**): a failure may occur that cannot be attributed to a specific party.
+- `att[]` (**attributable**): every failure that can occur can be attributed to a specific party, but for some of them we cannot construct evidence that a third party can verify.
+- `unatt[]` (**unattributable**): a failure may occur that cannot be attributed to a specific party.
 
 The classes are ordered by how much they promise. "Any X graph is Y" means X promises everything Y does:
 
-- any `pub[]` graph is `p[]`;
-- any `p[]` graph is `p'[]` (`p'` promises the same about failures, but nothing about reproducibility);
-- any `p'[]` graph is `a[]`;
-- any `a[]` graph is `u[]`;
-- so any graph is `u[]`.
+- any `pub[]` graph is `prov[]`;
+- any `prov[]` graph is `opq[]` (`opq` promises the same about failures, but nothing about reproducibility);
+- any `opq[]` graph is `att[]`;
+- any `att[]` graph is `unatt[]`;
+- so any graph is `unatt[]`.
 
-We will write `pub > p > p' > a > u`, and call a class *stronger* if it is further left.
+We will write `pub > prov > opq > att > unatt`, and call a class *stronger* if it is further left.
 When a rule below requires an argument of class `x`, an argument of any stronger class also matches.
 
 
@@ -313,21 +313,21 @@ So for a dependency we only look at its *failure part*, which is its class with 
 
 ```ignore
 fail(pub) = pub
-fail(p)   = p
-fail(p')  = p
-fail(a)   = a
-fail(u)   = u
+fail(prov)  = prov
+fail(opq)   = prov
+fail(att)   = att
+fail(unatt) = unatt
 ```
 
 The class of a node with dependencies is computed in two steps: first by the rules below, from its arguments only, as if there were no dependencies; then it is replaced by the weakest of that result and `fail(d)` for every dependency `d`.
 
 For example, in
 ```ignore
-xs     = collect(x_valid, all_parties)  // p'[s]
+xs     = collect(x_valid, all_parties)  // opq[s]
 sent_y = send-broadcast-message(:y, y, all_parties) when xs
 ```
-with `y` of class `p`, the send is `p`, not `p'`: any failure before `xs` is provable, and the value of `sent_y` does not depend on the collected messages.
-A dependency on an `a` node, on the other hand, would make the send `a`.
+with `y` of class `prov`, the send is `prov`, not `opq`: any failure before `xs` is provable, and the value of `sent_y` does not depend on the collected messages.
+A dependency on an `att` node, on the other hand, would make the send `att`.
 
 This also matches how evidence is verified. To check a failure in a node's subgraph, the verifier only re-runs the functions on the path from the blamed party's messages to the failure, using arguments, never dependencies: dependencies only affect *when* something is computed, not *what*.
 
@@ -335,8 +335,8 @@ This also matches how evidence is verified. To check a failure in a node's subgr
 
 ```ignore
 sf-inf: w
-sf-u:   u
-sf-a:   a  if w >= a,  else u
+sf-u:   unatt
+sf-a:   att  if w >= att,  else unatt
 ```
 An infallible function adds no new failures, so its result is exactly as good as its weakest argument.
 An unattributable failure makes everything downstream unattributable.
@@ -348,14 +348,14 @@ If a check only needs one party's messages, it should be done beforehand in an `
 
 ```ignore
 mf-inf: w
-mf-u:   u
-mf-a:   p  if w >= p,
-        a  if w >= a,
-        else u
+mf-u:   unatt
+mf-a:   prov   if w >= prov,
+        att    if w >= att,
+        else unatt
 ```
 `mf-a` is where provability is *created*. If entry `id` fails, the blame is on `id`.
-If every input is reproducible (`w` is `p` or stronger), the evidence is the messages from `id` that went into the computation, and the verifier re-runs the function on them.
-If some input is not reproducible (`p'`), the verifier cannot re-run the function, so the failure is only attributable.
+If every input is reproducible (`w` is `prov` or stronger), the evidence is the messages from `id` that went into the computation, and the verifier re-runs the function on them.
+If some input is not reproducible (`opq`), the verifier cannot re-run the function, so the failure is only attributable.
 
 ### Forks and merges
 
@@ -371,30 +371,30 @@ So the result is the weakest of the two arguments.
 
 Note that this relies on the arguments being mutually exclusive.
 If both arguments could be computed and `merge` fired on whichever came first, the result would depend on the order in which the branches finish, just like the result of `collect` depends on the order in which messages arrive.
-It would then not be reproducible, and `merge` would have to follow the same rule as `collect` (`p` becomes `p'`).
+It would then not be reproducible, and `merge` would have to follow the same rule as `collect` (`prov` becomes `opq`).
 With mutually exclusive arguments, which branch is taken is decided by the fork's inputs, so reproducibility is preserved.
 
-In the error-round example above, assuming `fork_check`, `sf_prove` and `sf_resolve` are infallible and `mf_verify` is `mf-a`, and `xs` is a collected `p'[s]`:
+In the error-round example above, assuming `fork_check`, `sf_prove` and `sf_resolve` are infallible and `mf_verify` is `mf-a`, and `xs` is a collected `opq[s]`:
 
 ```ignore
-ok | bad = fork_check(xs)                                        // p'[s], p'[s]
-proof    = sf_prove(secret-data) when bad                        // p'[s]
-sent_proof = send-broadcast-message(:proof, proof, all_parties)  // fail(p') = p -> p[sent]
-verified = mf_verify(public-data, x, proofs) when bad            // mf-a, w = p, fail(bad) = p  -> p[m]
-all_ok   = collect(verified, P)                                  // p'[s]
-resolved = sf_resolve(all_ok) when sent_proof                    // p'[s]
-result   = merge(ok, resolved)                                   // p'[s]
+ok | bad = fork_check(xs)                                        // opq[s], opq[s]
+proof    = sf_prove(secret-data) when bad                        // opq[s]
+sent_proof = send-broadcast-message(:proof, proof, all_parties)  // fail(opq) = prov -> prov[sent]
+verified = mf_verify(public-data, x, proofs) when bad            // mf-a, w = prov, fail(bad) = prov -> prov[m]
+all_ok   = collect(verified, P)                                  // opq[s]
+resolved = sf_resolve(all_ok) when sent_proof                    // opq[s]
+result   = merge(ok, resolved)                                   // opq[s]
 ```
 The initially unattributable failure has been turned into a provable one.
 
 ### Collecting
 
 ```ignore
-collect: p'  if w is p,
+collect: opq  if w is prov,
          w   otherwise
 ```
 `collect` itself does not fail (it just waits for a quorum), so it keeps the failures of its argument as they are.
-But the collected value combines values that depend on messages from several parties, so it is no longer reproducible: a provable mapping becomes a `p'` scalar.
+But the collected value combines values that depend on messages from several parties, so it is no longer reproducible: a provable mapping becomes an `opq` scalar.
 (A `pub` mapping stays `pub`, since it contains no messages at all; though collecting public
 data is pointless, as discussed above.)
 
@@ -403,20 +403,20 @@ data is pointless, as discussed above.)
 ```ignore
 send-broadcast-message(L, s, P)   -> fail(w)[sent]
 send-direct-message(L, m, P)      -> fail(w)[sent]
-send-forwarded(L, fwd, P, P)      -> fail(w)[sent] == p[sent]
+send-forwarded(L, fwd, P, P)      -> fail(w)[sent] == prov[sent]
 ```
 Sending is unconditional and delivery is not checked, so the send itself never fails.
 But a send only happens once the value being sent has been computed, so any failure that could prevent that value from being computed can also prevent anything that waits on the send.
 On the other hand, a `sent` node carries no value, so it is always reproducible. Hence the result takes the failure part of its argument's class.
 (Since a `sent` node is always reproducible, `fail` does not change its class, so a `sent` node used as a dependency contributes its class as is.)
-(For `send-forwarded`, the only argument is the `fwd`, which comes straight from a `receive-forwardable` leaf, so `w = p`. As for any node, unattributable failures elsewhere can still weaken it through its dependencies.)
+(For `send-forwarded`, the only argument is the `fwd`, which comes straight from a `receive-forwardable` leaf, so `w = prov`. As for any node, unattributable failures elsewhere can still weaken it through its dependencies.)
 
 ```ignore
-receive-broadcast-message(L)                                        -> p[m]
-receive-direct-message(L)                                           -> p[m]
-receive-forwardable(L)                                              -> p[fwd]
-receive-forwarded(L_forwarded, L_original, P_senders, Q_forwarders) -> p[m]
-unpack-forwardable(fwd)                                             -> p[m]
+receive-broadcast-message(L)                                        -> prov[m]
+receive-direct-message(L)                                           -> prov[m]
+receive-forwardable(L)                                              -> prov[fwd]
+receive-forwarded(L_forwarded, L_original, P_senders, Q_forwarders) -> prov[m]
+unpack-forwardable(fwd)                                             -> prov[m]
 ```
 A received message may be invalid (e.g. fail to deserialize), and that is the sender's fault.
 For the protocol writer, all that matters is that anything that comes out of a `receive-*` node can be included in the evidence in case of a failure.
@@ -426,7 +426,7 @@ How that is achieved (with signatures) is the subject of the next chapter.
 
 ```ignore
 public-data is pub[s]
-secret-data is p'[s]
+secret-data is opq[s]
 ```
 Public data is known to every verifier. Secret data cannot fail, but a verifier does not have it,
 so anything fallible computed from it cannot be proven.
@@ -437,16 +437,16 @@ Annotating the RNG example from the beginning of the chapter, assuming `sf_rng` 
 infallible and `mf_check_range` is `mf-a`:
 
 ```ignore
-my_x    = sf_rng(secret-data)                            // sf-inf, w = p'      -> p'[s]
-sent_x  = send-broadcast-message(:x, my_x, all_parties)  // send,   fail(p')    -> p[sent]
-x       = receive-broadcast-message(:x)                  //                     -> p[m]
-x_valid = mf_check_range(public-data, x)                 // mf-a,   w = p       -> p[m]
-xs      = collect(x_valid, all_parties)                  // collect, w = p      -> p'[s]
-result  = sf_sum(public-data, xs) when sent_x            // sf-inf, w = p'      -> p'[s]
+my_x    = sf_rng(secret-data)                            // sf-inf, w = opq     -> opq[s]
+sent_x  = send-broadcast-message(:x, my_x, all_parties)  // send,   fail(opq)   -> prov[sent]
+x       = receive-broadcast-message(:x)                  //                     -> prov[m]
+x_valid = mf_check_range(public-data, x)                 // mf-a,   w = prov    -> prov[m]
+xs      = collect(x_valid, all_parties)                  // collect, w = prov   -> opq[s]
+result  = sf_sum(public-data, xs) when sent_x            // sf-inf, w = opq     -> opq[s]
 ```
-The output is `p'[s]`: every failure that can happen in this protocol is provable.
+The output is `opq[s]`: every failure that can happen in this protocol is provable.
 If instead `sf_sum` could fail with an attributable error (say, if it checked something across all
-contributions), it would be `sf-a` with `w = p'`, giving `a[s]`: still attributable,
+contributions), it would be `sf-a` with `w = opq`, giving `att[s]`: still attributable,
 but no longer provable.
 
 
