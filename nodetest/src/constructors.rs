@@ -7,14 +7,14 @@
 //! |-----------------------------------|-------------|---------------------------------------------|---------|
 //! | [`compute_scalar_public`]         | `Pub`       | `UnattributableError` (runtime/spurious)    | `Pub`   |
 //! | [`compute_scalar_provable`]       | `Prov` (*)  | `UnattributableError` (runtime/spurious)    | `Prov`  |
-//! | [`compute_scalar_secret`]         | `Sec` (*)   | `UnattributableError` (runtime/spurious)    | `Sec`   |
+//! | [`compute_scalar_opaque`]         | `Opq` (*)   | `UnattributableError` (runtime/spurious)    | `Opq`   |
 //! | [`compute_scalar_attributable`]   | `Att` (*)   | `MaybeAttributableError<ThirdPartyError>`   | `Att`   |
 //! | [`compute_scalar_unattributable`] | any (*)     | `UnattributableFailure`                     | `Unatt` |
 //!
 //! (*) or stronger, implicitly cast.
 //!
 //! There are no fallible provable scalar functions: as the formalism says, a fallible `sf` is never provable
-//! (provability is only created by `mf-a`), so `compute_scalar_provable` and `compute_scalar_secret`
+//! (provability is only created by `mf-a`), so `compute_scalar_provable` and `compute_scalar_opaque`
 //! take infallible functions only.
 //!
 //! The "public in, public out" rule is covered by [`compute_scalar_public`]: any function of public arguments
@@ -25,7 +25,7 @@
 //! with `compute_scalar_unattributable`, since its failures can no longer be blamed on anyone.
 
 use crate::{
-    classes::{Att, Attributable, Node, Prov, Provable, Pub, Public, Sec, Secret, Unatt, Unattributable},
+    classes::{Att, Attributable, Node, Opaque, Opq, Prov, Provable, Pub, Public, Unatt, Unattributable},
     entities::{
         Erasable, MaybeAttributableError, SessionParameters, ThirdPartyError, UnattributableError,
         UnattributableFailure,
@@ -45,9 +45,9 @@ pub fn public_input<SP: SessionParameters, T: Erasable>(name: &str) -> Public<Sc
 /// The session's RNG.
 ///
 /// A stand-in for the RNG node that will be passed to `build()`.
-/// It is secret data, so it has the class [`Sec`] (`p'`).
+/// It is secret data, so it has the class [`Opq`] (`p'`, opaque).
 #[must_use]
-pub fn secret_rng<SP: SessionParameters>() -> Secret<Rng<SP>> {
+pub fn secret_rng<SP: SessionParameters>() -> Opaque<Rng<SP>> {
     Node::new(Rng::new("rng"))
 }
 
@@ -90,11 +90,11 @@ where
     Node::new(compute_scalar(name, args.nodes(), function))
 }
 
-/// `sf-inf(s...) -> s` with `Secret` (or stronger) arguments, e.g. using the RNG or other secret data.
-pub fn compute_scalar_secret<SP, A, R, F>(name: &str, args: A, function: F) -> Secret<Scalar<SP, R>>
+/// `sf-inf(s...) -> s` with `Opaque` (or stronger) arguments, e.g. using the RNG or other secret data.
+pub fn compute_scalar_opaque<SP, A, R, F>(name: &str, args: A, function: F) -> Opaque<Scalar<SP, R>>
 where
     SP: SessionParameters,
-    A: ScalarArgs<SP, Sec>,
+    A: ScalarArgs<SP, Opq>,
     R: Erasable,
     F: 'static + Send + Sync + for<'a> Fn(Refs<'a, A::Types>) -> Result<R, UnattributableError>,
 {

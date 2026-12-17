@@ -1,13 +1,13 @@
 //! Failure classes of nodes.
 //!
 //! Every node the user gets is wrapped in [`Node`], parametrized by a class marker:
-//! [`Pub`] (`pub`, public), [`Prov`] (`p`, provable), [`Sec`] (`p'`, provable but not reproducible,
-//! e.g. depending on secret data), [`Att`] (`a`, attributable) or [`Unatt`] (`u`, unattributable).
+//! [`Pub`] (`pub`, public), [`Prov`] (`p`, provable), [`Opq`] (`p'`, opaque: provable but not reproducible,
+//! e.g. depending on secret data or on messages from several parties), [`Att`] (`a`, attributable) or [`Unatt`] (`u`, unattributable).
 //!
 //! The wrapped node cannot be extracted, `Node` can only be created by the constructors
 //! in this crate, and all the class traits are sealed, so the class of a node cannot be forged.
 //!
-//! The classes are ordered `Pub > Prov > Sec > Att > Unatt`. [`AtLeast`] encodes this order
+//! The classes are ordered `Pub > Prov > Opq > Att > Unatt`. [`AtLeast`] encodes this order
 //! (it is used for casts and to accept arguments of stronger classes), and [`Weaker`] gives
 //! the weaker of two classes (used for dependencies).
 
@@ -38,12 +38,14 @@ pub struct Pub;
 #[derive(Debug, Clone, Copy)]
 pub struct Prov;
 
-/// The class of provable, but not reproducible nodes (`p'`), e.g. depending on secret data.
+/// The class of opaque nodes (`p'`): provable, but not reproducible.
+///
+/// The value depends on secret data or on messages from more than one party (e.g. a `collect` result).
 ///
 /// Every failure in the subgraph is provable, but a verifier cannot recompute the value,
 /// so anything fallible built on top of it is no longer provable.
 #[derive(Debug, Clone, Copy)]
-pub struct Sec;
+pub struct Opq;
 
 /// The class of nodes whose subgraph can only fail in a way attributable to a specific party (`a`).
 #[derive(Debug, Clone, Copy)]
@@ -55,12 +57,12 @@ pub struct Unatt;
 
 impl sealed::Class for Pub {}
 impl sealed::Class for Prov {}
-impl sealed::Class for Sec {}
+impl sealed::Class for Opq {}
 impl sealed::Class for Att {}
 impl sealed::Class for Unatt {}
 impl Class for Pub {}
 impl Class for Prov {}
-impl Class for Sec {}
+impl Class for Opq {}
 impl Class for Att {}
 impl Class for Unatt {}
 
@@ -76,9 +78,9 @@ macro_rules! impl_at_least {
     };
 }
 
-impl_at_least!(Pub: Pub, Prov, Sec, Att, Unatt);
-impl_at_least!(Prov: Prov, Sec, Att, Unatt);
-impl_at_least!(Sec: Sec, Att, Unatt);
+impl_at_least!(Pub: Pub, Prov, Opq, Att, Unatt);
+impl_at_least!(Prov: Prov, Opq, Att, Unatt);
+impl_at_least!(Opq: Opq, Att, Unatt);
 impl_at_least!(Att: Att, Unatt);
 impl_at_least!(Unatt: Unatt);
 
@@ -105,31 +107,31 @@ macro_rules! impl_weaker {
 
 impl_weaker!(Pub, Pub => Pub);
 impl_weaker!(Pub, Prov => Prov);
-impl_weaker!(Pub, Sec => Prov); // fail(p') = p
+impl_weaker!(Pub, Opq => Prov); // fail(p') = p
 impl_weaker!(Pub, Att => Att);
 impl_weaker!(Pub, Unatt => Unatt);
 
 impl_weaker!(Prov, Pub => Prov);
 impl_weaker!(Prov, Prov => Prov);
-impl_weaker!(Prov, Sec => Prov); // fail(p') = p
+impl_weaker!(Prov, Opq => Prov); // fail(p') = p
 impl_weaker!(Prov, Att => Att);
 impl_weaker!(Prov, Unatt => Unatt);
 
-impl_weaker!(Sec, Pub => Sec);
-impl_weaker!(Sec, Prov => Sec);
-impl_weaker!(Sec, Sec => Sec);
-impl_weaker!(Sec, Att => Att);
-impl_weaker!(Sec, Unatt => Unatt);
+impl_weaker!(Opq, Pub => Opq);
+impl_weaker!(Opq, Prov => Opq);
+impl_weaker!(Opq, Opq => Opq);
+impl_weaker!(Opq, Att => Att);
+impl_weaker!(Opq, Unatt => Unatt);
 
 impl_weaker!(Att, Pub => Att);
 impl_weaker!(Att, Prov => Att);
-impl_weaker!(Att, Sec => Att);
+impl_weaker!(Att, Opq => Att);
 impl_weaker!(Att, Att => Att);
 impl_weaker!(Att, Unatt => Unatt);
 
 impl_weaker!(Unatt, Pub => Unatt);
 impl_weaker!(Unatt, Prov => Unatt);
-impl_weaker!(Unatt, Sec => Unatt);
+impl_weaker!(Unatt, Opq => Unatt);
 impl_weaker!(Unatt, Att => Unatt);
 impl_weaker!(Unatt, Unatt => Unatt);
 
@@ -146,8 +148,8 @@ pub type Public<N> = Node<Pub, N>;
 /// A provable node.
 pub type Provable<N> = Node<Prov, N>;
 
-/// A provable, but not reproducible node.
-pub type Secret<N> = Node<Sec, N>;
+/// An opaque node: provable, but not reproducible.
+pub type Opaque<N> = Node<Opq, N>;
 
 /// An attributable node.
 pub type Attributable<N> = Node<Att, N>;

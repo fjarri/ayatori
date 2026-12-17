@@ -24,20 +24,20 @@
 //!
 //!     // The RNG: every call gets a fresh `SP::Rng` by value.
 //!     let rng = secret_rng::<SP>();
-//!     let s: Secret<_> = compute_scalar_secret("s", (&rng, &x), |(rng, x): (SP::Rng, &u64)| {
+//!     let s: Opaque<_> = compute_scalar_opaque("s", (&rng, &x), |(rng, x): (SP::Rng, &u64)| {
 //!         drop(rng);
 //!         Ok(*x)
 //!     });
 //!     let _: Attributable<_> = compute_scalar_attributable("sa", (&s, &rng), |(s, _rng)| Ok(*s));
 //!     let _: Provable<_> = compute_scalar_provable("pv", &x, |x| Ok(*x));
 //!
-//!     // A secret dependency only contributes its failures: fail(p') = p.
+//!     // An opaque dependency only contributes its failures: fail(p') = p.
 //!     let pd = compute_scalar_provable("pd", (), |()| Ok(1u64));
 //!     let _: Provable<_> = pd.when(&s)?;
 //!     let pubd = compute_scalar_public("pubd", (), |()| Ok(1u64));
 //!     let _: Provable<_> = pubd.when(&s)?;
-//!     let sd = compute_scalar_secret("sd", (), |()| Ok(1u64));
-//!     let _: Secret<_> = sd.when(&pv_dep(&x))?;
+//!     let sd = compute_scalar_opaque("sd", (), |()| Ok(1u64));
+//!     let _: Opaque<_> = sd.when(&pv_dep(&x))?;
 //!     Ok(())
 //! }
 //! ```
@@ -183,7 +183,7 @@
 //! }
 //! ```
 //!
-//! A secret node in a provable computation:
+//! An opaque node in a provable computation:
 //!
 //! ```compile_fail
 //! use ayatori::protocol_author_api::SessionParameters;
@@ -191,7 +191,7 @@
 //!
 //! fn graph<SP: SessionParameters>() {
 //!     let rng = secret_rng::<SP>();
-//!     let s = compute_scalar_secret("s", &rng, |_rng| Ok(1u64));
+//!     let s = compute_scalar_opaque("s", &rng, |_rng| Ok(1u64));
 //!     let _ = compute_scalar_provable("p", &s, |s| Ok(*s));
 //! }
 //! ```
@@ -204,7 +204,7 @@
 //!
 //! fn graph<SP: SessionParameters>() {
 //!     let rng = secret_rng::<SP>();
-//!     let s = compute_scalar_secret("s", (), |()| Ok(1u64));
+//!     let s = compute_scalar_opaque("s", (), |()| Ok(1u64));
 //!     let _ = s.when(&rng);
 //! }
 //! ```
@@ -217,6 +217,6 @@
 //!
 //! fn graph<SP: SessionParameters>() {
 //!     let rng = secret_rng::<SP>();
-//!     let _ = compute_scalar_secret("s", &rng, |_rng: &SP::Rng| Ok(1u64));
+//!     let _ = compute_scalar_opaque("s", &rng, |_rng: &SP::Rng| Ok(1u64));
 //! }
 //! ```

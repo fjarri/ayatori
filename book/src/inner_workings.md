@@ -123,7 +123,7 @@ An ordinary scalar node does not behave like that: it has one value, stored in i
 Several functions sharing one RNG state would need mutable access to it, which would force them to run one after another and make the results depend on the order in which they run.
 
 So in code the RNG is a separate node type, `Rng`, passed to the protocol's `build()` together with the other inputs.
-For the purposes of provability propagation it is a regular `p'[s]` leaf (it has the class `Sec`), and it can be used as an argument of any function that accepts `p'` (or weaker) arguments.
+For the purposes of provability propagation it is a regular `p'[s]` leaf (it has the class `Opq`, opaque), and it can be used as an argument of any function that accepts `p'` (or weaker) arguments.
 What differs is its value:
 
 - the RNG node's slot holds an **RNG source**, created from the RNG the user passes to the session;

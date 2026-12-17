@@ -278,7 +278,7 @@ The classes are:
   Since every message from another party can be invalid, such a node can only be computed from `public-data`.
   Anything computed purely from public data could also have been computed before the protocol started, so in practice `pub` nodes are mostly the public data itself.
 - `p[]` (**provable**): every failure that can occur in the subgraph can be attributed to a specific party, with evidence that a third party can verify given the public data; and the value is reproducible.
-- `p'[]` (**provable, not reproducible**): every failure in the subgraph is provable, but the value is not reproducible.
+- `p'[]` (**opaque**: provable, but not reproducible): every failure in the subgraph is provable, but the value is not reproducible (a verifier cannot see through it to recompute it).
   The node stays provable only as long as nothing fallible is built on top of it: if a later function fails because of this value, a verifier cannot re-run that function, because it cannot recompute its input.
 - `a[]` (**attributable**): every failure that can occur can be attributed to a specific party, but for some of them we cannot construct evidence that a third party can verify.
 - `u[]` (**unattributable**): a failure may occur that cannot be attributed to a specific party.
