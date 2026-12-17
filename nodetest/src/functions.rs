@@ -21,7 +21,7 @@ use derive_where::derive_where;
 use crate::{
     classes::{AtLeast, Class, Node},
     entities::{
-        Erasable, MaybeAttributableError, RuntimeError, SessionParameters, ThirdPartyError, UnattributableError,
+        Erasable, MaybeAttributableError, NonAdversarialError, RuntimeError, SessionParameters, ThirdPartyError,
         UnattributableFailure, Value,
     },
     nodes::{Rng, RngSource, Scalar, ScalarRef},
@@ -38,7 +38,7 @@ type ErasedFn<E> = Arc<dyn Fn(&[Value], &CallContext) -> Result<Value, E> + Send
 #[derive_where(Clone)]
 pub enum ScalarFunction<SP: SessionParameters> {
     /// `sf-inf`
-    Infallible(ErasedFn<UnattributableError>),
+    Infallible(ErasedFn<NonAdversarialError>),
     /// `sf-a`
     Attributable(ErasedFn<MaybeAttributableError<ThirdPartyError<SP>>>),
     /// `sf-u`

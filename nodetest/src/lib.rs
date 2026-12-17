@@ -30,6 +30,6 @@ pub use constructors::{
     compute_scalar_attributable, compute_scalar_opaque, compute_scalar_provable, compute_scalar_public,
     compute_scalar_unattributable, public_input, secret_rng,
 };
-pub use entities::{SessionParameters, UnattributableFailure};
+pub use entities::{NonAdversarialError, SessionParameters, UnattributableFailure};
 pub use functions::{ByRef, ExtractArg, ExtractArgs, FreshRng, ScalarArg, ScalarArgs};
 pub use nodes::{Rng, Scalar};

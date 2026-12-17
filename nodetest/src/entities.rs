@@ -12,7 +12,6 @@ use core::{
 
 pub use ayatori::protocol_author_api::{
     Erasable, MaybeAttributableError, RuntimeError, SessionParameters, SpuriousError, ThirdPartyError,
-    UnattributableError,
 };
 
 /// Stand-in for `ayatori::entities::Value` (crate-private there).
@@ -37,11 +36,34 @@ impl Debug for Value {
     }
 }
 
+/// The error type for functions that cannot fail because of other parties (`sf-inf`).
+///
+/// Neither variant is any party's fault: a runtime error is caused by a local problem (a bug, misconfiguration,
+/// resource exhaustion), and a spurious error happens by chance, with negligible probability.
+///
+/// Replaces `ayatori`'s `UnattributableError`, which has the same variants,
+/// but whose name suggests failures of unattributable (`sf-u`) functions.
+#[derive(Debug, Clone)]
+pub enum NonAdversarialError {
+    Spurious(SpuriousError),
+    Runtime(RuntimeError),
+}
+
+impl From<RuntimeError> for NonAdversarialError {
+    fn from(source: RuntimeError) -> Self {
+        Self::Runtime(source)
+    }
+}
+
+impl From<SpuriousError> for NonAdversarialError {
+    fn from(source: SpuriousError) -> Self {
+        Self::Spurious(source)
+    }
+}
+
 /// The error type for `sf-u` functions.
 ///
-/// The existing `UnattributableError` only has the spurious and runtime variants,
-/// which makes it the error of *infallible* functions in the formalism's terms.
-/// This adds an actual unattributable protocol failure.
+/// In addition to the [`NonAdversarialError`] variants, it has an actual unattributable protocol failure.
 #[derive(Debug, Clone)]
 pub enum UnattributableFailure {
     /// A failure that some party could have caused, but which cannot be blamed on anyone.

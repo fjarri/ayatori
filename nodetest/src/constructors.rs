@@ -5,9 +5,9 @@
 //!
 //! | constructor                       | arguments   | function error                              | result  |
 //! |-----------------------------------|-------------|---------------------------------------------|---------|
-//! | [`compute_scalar_public`]         | `Pub`       | `UnattributableError` (runtime/spurious)    | `Pub`   |
-//! | [`compute_scalar_provable`]       | `Prov` (*)  | `UnattributableError` (runtime/spurious)    | `Prov`  |
-//! | [`compute_scalar_opaque`]         | `Opq` (*)   | `UnattributableError` (runtime/spurious)    | `Opq`   |
+//! | [`compute_scalar_public`]         | `Pub`       | `NonAdversarialError` (runtime/spurious)    | `Pub`   |
+//! | [`compute_scalar_provable`]       | `Prov` (*)  | `NonAdversarialError` (runtime/spurious)    | `Prov`  |
+//! | [`compute_scalar_opaque`]         | `Opq` (*)   | `NonAdversarialError` (runtime/spurious)    | `Opq`   |
 //! | [`compute_scalar_attributable`]   | `Att` (*)   | `MaybeAttributableError<ThirdPartyError>`   | `Att`   |
 //! | [`compute_scalar_unattributable`] | any (*)     | `UnattributableFailure`                     | `Unatt` |
 //!
@@ -27,7 +27,7 @@
 use crate::{
     classes::{Att, Attributable, Node, Opaque, Opq, Prov, Provable, Pub, Public, Unatt, Unattributable},
     entities::{
-        Erasable, MaybeAttributableError, SessionParameters, ThirdPartyError, UnattributableError,
+        Erasable, MaybeAttributableError, NonAdversarialError, SessionParameters, ThirdPartyError,
         UnattributableFailure,
     },
     functions::{ExtractArgs, ScalarArgs, ScalarFunction, erase_scalar_fn},
@@ -72,7 +72,7 @@ where
     SP: SessionParameters,
     A: ScalarArgs<SP, Pub>,
     R: Erasable,
-    F: 'static + Send + Sync + for<'a> Fn(Refs<'a, A::Types>) -> Result<R, UnattributableError>,
+    F: 'static + Send + Sync + for<'a> Fn(Refs<'a, A::Types>) -> Result<R, NonAdversarialError>,
 {
     let function = ScalarFunction::Infallible(erase_scalar_fn::<A::Types, _, _, _>(function));
     Node::new(compute_scalar(name, args.nodes(), function))
@@ -84,7 +84,7 @@ where
     SP: SessionParameters,
     A: ScalarArgs<SP, Prov>,
     R: Erasable,
-    F: 'static + Send + Sync + for<'a> Fn(Refs<'a, A::Types>) -> Result<R, UnattributableError>,
+    F: 'static + Send + Sync + for<'a> Fn(Refs<'a, A::Types>) -> Result<R, NonAdversarialError>,
 {
     let function = ScalarFunction::Infallible(erase_scalar_fn::<A::Types, _, _, _>(function));
     Node::new(compute_scalar(name, args.nodes(), function))
@@ -96,7 +96,7 @@ where
     SP: SessionParameters,
     A: ScalarArgs<SP, Opq>,
     R: Erasable,
-    F: 'static + Send + Sync + for<'a> Fn(Refs<'a, A::Types>) -> Result<R, UnattributableError>,
+    F: 'static + Send + Sync + for<'a> Fn(Refs<'a, A::Types>) -> Result<R, NonAdversarialError>,
 {
     let function = ScalarFunction::Infallible(erase_scalar_fn::<A::Types, _, _, _>(function));
     Node::new(compute_scalar(name, args.nodes(), function))
