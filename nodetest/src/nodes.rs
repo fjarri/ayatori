@@ -1,13 +1,13 @@
 //! Scalar nodes and their internal representation.
 
 use alloc::{format, string::String, sync::Arc, vec::Vec};
-use core::marker::PhantomData;
+use core::{fmt, marker::PhantomData};
 
 use derive_where::derive_where;
 
 use crate::{
     entities::{RuntimeError, SessionParameters},
-    functions::ScalarFunction,
+    functions::{CallContext, ScalarFunction},
 };
 
 /// A shared reference to a type-erased scalar node.
@@ -30,6 +30,49 @@ impl<SP: SessionParameters> ScalarRef<SP> {
     /// Identifies the node: two references are equal if they point to the same node.
     pub(crate) fn id(&self) -> usize {
         Arc::as_ptr(&self.0).addr()
+    }
+}
+
+/// The session's RNG, as a graph node.
+///
+/// Used as a function argument, it gives the function a fresh `SP::Rng` for every call,
+/// derived from the session's [`RngSource`]. It cannot be used as a dependency, collected or sent.
+#[derive_where(Debug)]
+pub struct Rng<SP: SessionParameters> {
+    pub(crate) node: ScalarRef<SP>,
+}
+
+impl<SP: SessionParameters> Rng<SP> {
+    pub(crate) fn new(name: &str) -> Self {
+        Self {
+            node: ScalarRef::new(ScalarNode {
+                kind: ScalarKind::Rng { name: name.into() },
+                dependencies: Vec::new(),
+            }),
+        }
+    }
+}
+
+/// The stored value of an [`Rng`] node: derives independent RNGs for individual function calls.
+pub struct RngSource<SP: SessionParameters> {
+    // TODO: a master seed, created from the RNG passed to the session.
+    phantom: PhantomData<fn() -> SP>,
+}
+
+impl<SP: SessionParameters> RngSource<SP> {
+    /// Derives an RNG for the call described by `context`.
+    ///
+    /// The derivation should be deterministic (from the master seed and the call's slot name and entry ID),
+    /// so that the results do not depend on the order in which the calls are executed.
+    // TODO: needs something like `SP::Rng: SeedableRng`, and a hash/KDF to derive child seeds.
+    pub(crate) fn derive(&self, _context: &CallContext) -> Result<SP::Rng, RuntimeError> {
+        todo!()
+    }
+}
+
+impl<SP: SessionParameters> fmt::Debug for RngSource<SP> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "RngSource")
     }
 }
 
@@ -93,6 +136,8 @@ pub(crate) struct ScalarNode<SP: SessionParameters> {
 pub(crate) enum ScalarKind<SP: SessionParameters> {
     /// `public-data` leaf.
     PublicInput { name: String },
+    /// The session's RNG source (a `secret-data` leaf); its stored value is an [`RngSource`].
+    Rng { name: String },
     /// `sf(s...) -> s`; the class of the function is recorded in `function`.
     Compute {
         name: String,
@@ -104,7 +149,7 @@ pub(crate) enum ScalarKind<SP: SessionParameters> {
 impl<SP: SessionParameters> ScalarKind<SP> {
     pub(crate) fn name(&self) -> &str {
         match self {
-            Self::PublicInput { name } | Self::Compute { name, .. } => name,
+            Self::PublicInput { name } | Self::Rng { name } | Self::Compute { name, .. } => name,
         }
     }
 }

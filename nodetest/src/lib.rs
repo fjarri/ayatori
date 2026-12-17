@@ -23,11 +23,13 @@ mod sealed;
 mod tests;
 
 pub use classes::{
-    AtLeast, Att, Attributable, Class, Classified, DependencyNode, Pub, Public, Unatt, Unattributable, Weaker,
+    AtLeast, Att, Attributable, Class, Classified, DependencyNode, Prov, Provable, Pub, Public, Sec, Secret, Unatt,
+    Unattributable, Weaker,
 };
 pub use constructors::{
-    compute_scalar_attributable, compute_scalar_public, compute_scalar_unattributable, public_input,
+    compute_scalar_attributable, compute_scalar_provable, compute_scalar_public, compute_scalar_secret,
+    compute_scalar_unattributable, public_input, secret_rng,
 };
 pub use entities::{SessionParameters, UnattributableFailure};
-pub use functions::{ExtractArgs, ScalarArg, ScalarArgs};
-pub use nodes::Scalar;
+pub use functions::{ByRef, ExtractArg, ExtractArgs, FreshRng, ScalarArg, ScalarArgs};
+pub use nodes::{Rng, Scalar};

@@ -2,12 +2,14 @@
 //!
 //! User functions receive their arguments as typed references, e.g. for arguments `(&a, &b)`
 //! with `a: Public<Scalar<SP, u32>>`, `b: Public<Scalar<SP, String>>`, the function takes `(&u32, &String)`.
+//! The exception is an RNG node: for it, the function receives a fresh `SP::Rng` by value,
+//! derived for that specific call.
 //! Internally the function is wrapped into one taking a list of erased values in the same order.
 //!
 //! Which node classes are accepted is determined by [`ScalarArgs<SP, C>`]: nodes of class `C` or any stronger one
 //! (that is, arguments are implicitly cast to the required class).
 
-use alloc::{sync::Arc, vec, vec::Vec};
+use alloc::{string::String, sync::Arc, vec, vec::Vec};
 use core::{
     fmt::{self, Debug},
     marker::PhantomData,
@@ -22,7 +24,7 @@ use crate::{
         Erasable, MaybeAttributableError, RuntimeError, SessionParameters, ThirdPartyError, UnattributableError,
         UnattributableFailure, Value,
     },
-    nodes::{Scalar, ScalarRef},
+    nodes::{Rng, RngSource, Scalar, ScalarRef},
     sealed,
 };
 
@@ -30,7 +32,7 @@ use crate::{
 // Erased functions
 // ---------------------------------------------------------------------------------------------------------------------
 
-type ErasedFn<E> = Arc<dyn Fn(&[Value]) -> Result<Value, E> + Send + Sync>;
+type ErasedFn<E> = Arc<dyn Fn(&[Value], &CallContext) -> Result<Value, E> + Send + Sync>;
 
 /// A scalar function of one of the kinds from the formalism.
 #[derive_where(Clone)]
@@ -61,14 +63,57 @@ where
     E: From<RuntimeError>,
     F: 'static + Send + Sync + for<'a> Fn(A::Refs<'a>) -> Result<R, E>,
 {
-    Arc::new(move |values: &[Value]| function(A::extract(values)?).map(Value::new))
+    Arc::new(move |values: &[Value], context: &CallContext| function(A::extract(values, context)?).map(Value::new))
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Extracting typed values
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// A `'static` description of argument types that can extract typed references from erased values.
+/// The context of a single function call.
+///
+/// Used to derive per-call values from the stored ones (currently, a fresh RNG for every call).
+#[derive(Debug, Clone)]
+pub struct CallContext {
+    /// The slot name of the node being computed.
+    pub(crate) slot: String,
+    // TODO: the entry ID, for mapping functions.
+}
+
+/// How a single argument is passed to the user function.
+pub trait ExtractArg: 'static {
+    /// What the user function receives for this argument.
+    type Ref<'a>;
+
+    #[doc(hidden)]
+    fn extract<'a>(value: &'a Value, context: &CallContext) -> Result<Self::Ref<'a>, RuntimeError>;
+}
+
+/// An argument passed as a reference to the stored value of type `T`.
+#[derive(Debug)]
+pub struct ByRef<T>(PhantomData<fn() -> T>);
+
+impl<T: Erasable> ExtractArg for ByRef<T> {
+    type Ref<'a> = &'a T;
+
+    fn extract<'a>(value: &'a Value, _context: &CallContext) -> Result<Self::Ref<'a>, RuntimeError> {
+        value.downcast_ref::<T>()
+    }
+}
+
+/// An argument passed as a fresh RNG, derived for this call from the stored [`RngSource`].
+#[derive(Debug)]
+pub struct FreshRng<SP>(PhantomData<fn() -> SP>);
+
+impl<SP: SessionParameters> ExtractArg for FreshRng<SP> {
+    type Ref<'a> = SP::Rng;
+
+    fn extract<'a>(value: &'a Value, context: &CallContext) -> Result<Self::Ref<'a>, RuntimeError> {
+        value.downcast_ref::<RngSource<SP>>()?.derive(context)
+    }
+}
+
+/// A `'static` description of argument types that can extract typed values from erased values.
 ///
 /// Kept separate from the argument tuples themselves (which hold references to nodes)
 /// so that it can be captured in the `'static` erased function.
@@ -77,19 +122,19 @@ pub trait ExtractArgs: 'static {
     type Refs<'a>;
 
     #[doc(hidden)]
-    fn extract(values: &[Value]) -> Result<Self::Refs<'_>, RuntimeError>;
+    fn extract<'a>(values: &'a [Value], context: &CallContext) -> Result<Self::Refs<'a>, RuntimeError>;
 }
 
 /// Argument types for a single argument passed without a tuple.
 #[derive(Debug)]
-pub struct Single<T>(PhantomData<fn() -> T>);
+pub struct Single<X>(PhantomData<fn() -> X>);
 
-impl<T: Erasable> ExtractArgs for Single<T> {
-    type Refs<'a> = &'a T;
+impl<X: ExtractArg> ExtractArgs for Single<X> {
+    type Refs<'a> = X::Ref<'a>;
 
-    fn extract(values: &[Value]) -> Result<Self::Refs<'_>, RuntimeError> {
+    fn extract<'a>(values: &'a [Value], context: &CallContext) -> Result<Self::Refs<'a>, RuntimeError> {
         let mut iter = values.iter();
-        let result = next_arg::<T>(&mut iter)?;
+        let result = next_arg::<X>(&mut iter, context)?;
         ensure_exhausted(iter)?;
         Ok(result)
     }
@@ -98,15 +143,19 @@ impl<T: Erasable> ExtractArgs for Single<T> {
 impl ExtractArgs for () {
     type Refs<'a> = ();
 
-    fn extract(values: &[Value]) -> Result<Self::Refs<'_>, RuntimeError> {
+    fn extract<'a>(values: &'a [Value], _context: &CallContext) -> Result<Self::Refs<'a>, RuntimeError> {
         ensure_exhausted(values.iter())
     }
 }
 
-fn next_arg<'a, T: Erasable>(iter: &mut slice::Iter<'a, Value>) -> Result<&'a T, RuntimeError> {
-    iter.next()
-        .ok_or_else(|| RuntimeError::new("Not enough arguments"))?
-        .downcast_ref::<T>()
+fn next_arg<'a, X: ExtractArg>(
+    iter: &mut slice::Iter<'a, Value>,
+    context: &CallContext,
+) -> Result<X::Ref<'a>, RuntimeError> {
+    X::extract(
+        iter.next().ok_or_else(|| RuntimeError::new("Not enough arguments"))?,
+        context,
+    )
 }
 
 fn ensure_exhausted(mut iter: slice::Iter<'_, Value>) -> Result<(), RuntimeError> {
@@ -118,12 +167,12 @@ fn ensure_exhausted(mut iter: slice::Iter<'_, Value>) -> Result<(), RuntimeError
 
 macro_rules! impl_extract_args {
     ($($ty:ident),+) => {
-        impl<$($ty: Erasable),+> ExtractArgs for ($($ty,)+) {
-            type Refs<'a> = ($(&'a $ty,)+);
+        impl<$($ty: ExtractArg),+> ExtractArgs for ($($ty,)+) {
+            type Refs<'a> = ($($ty::Ref<'a>,)+);
 
-            fn extract(values: &[Value]) -> Result<Self::Refs<'_>, RuntimeError> {
+            fn extract<'a>(values: &'a [Value], context: &CallContext) -> Result<Self::Refs<'a>, RuntimeError> {
                 let mut iter = values.iter();
-                let result = ($(next_arg::<$ty>(&mut iter)?,)+);
+                let result = ($(next_arg::<$ty>(&mut iter, context)?,)+);
                 ensure_exhausted(iter)?;
                 Ok(result)
             }
@@ -144,10 +193,10 @@ impl_extract_args!(A1, A2, A3, A4, A5, A6, A7, A8);
 // Class-restricted arguments
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// A node usable as an argument where class `C` is required: a scalar node of class `C` or stronger.
+/// A node usable as an argument where class `C` is required: a scalar or RNG node of class `C` or stronger.
 pub trait ScalarArg<SP: SessionParameters, C: Class>: sealed::ScalarArg<SP> {
-    /// The type of the node's value.
-    type Item: Erasable;
+    /// How the argument is passed to the function.
+    type Extract: ExtractArg;
 }
 
 impl<SP: SessionParameters, C1: Class, T> sealed::ScalarArg<SP> for Classified<C1, Scalar<SP, T>> {
@@ -163,7 +212,22 @@ where
     C: Class,
     C1: AtLeast<C>,
 {
-    type Item = T;
+    type Extract = ByRef<T>;
+}
+
+impl<SP: SessionParameters, C1: Class> sealed::ScalarArg<SP> for Classified<C1, Rng<SP>> {
+    fn node(&self) -> ScalarRef<SP> {
+        self.node.node.clone()
+    }
+}
+
+impl<SP, C, C1> ScalarArg<SP, C> for Classified<C1, Rng<SP>>
+where
+    SP: SessionParameters,
+    C: Class,
+    C1: AtLeast<C>,
+{
+    type Extract = FreshRng<SP>;
 }
 
 /// Arguments of a scalar function requiring class `C`: `()`, `&x`, or a tuple `(&x1, &x2, ...)`
@@ -190,7 +254,7 @@ impl<SP: SessionParameters, X: sealed::ScalarArg<SP>> sealed::ScalarArgs<SP> for
 }
 
 impl<SP: SessionParameters, C: Class, X: ScalarArg<SP, C>> ScalarArgs<SP, C> for &X {
-    type Types = Single<X::Item>;
+    type Types = Single<X::Extract>;
 }
 
 macro_rules! impl_tuple_args {
@@ -203,7 +267,7 @@ macro_rules! impl_tuple_args {
         }
 
         impl<SP: SessionParameters, C: Class, $($ty: ScalarArg<SP, C>),+> ScalarArgs<SP, C> for ($(&$ty,)+) {
-            type Types = ($($ty::Item,)+);
+            type Types = ($($ty::Extract,)+);
         }
     };
 }

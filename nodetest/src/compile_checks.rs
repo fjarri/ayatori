@@ -6,6 +6,10 @@
 //! use ayatori::protocol_author_api::{RuntimeError, SessionParameters};
 //! use nodetest::*;
 //!
+//! fn pv_dep<SP: SessionParameters>(x: &Public<Scalar<SP, u64>>) -> Provable<Scalar<SP, u64>> {
+//!     compute_scalar_provable("pv_dep", x, |x| Ok(*x))
+//! }
+//!
 //! fn graph<SP: SessionParameters>() -> Result<(), RuntimeError> {
 //!     let x = public_input::<SP, u64>("x");
 //!     let i = compute_scalar_public("i", &x, |x| Ok(*x));
@@ -17,6 +21,23 @@
 //!     let q = compute_scalar_attributable("q", (), |()| Ok(1u64));
 //!     let _: Unattributable<_> = q.when(&u)?;
 //!     let _: Unattributable<_> = i.cast::<Unatt>();
+//!
+//!     // The RNG: every call gets a fresh `SP::Rng` by value.
+//!     let rng = secret_rng::<SP>();
+//!     let s: Secret<_> = compute_scalar_secret("s", (&rng, &x), |(rng, x): (SP::Rng, &u64)| {
+//!         drop(rng);
+//!         Ok(*x)
+//!     });
+//!     let _: Attributable<_> = compute_scalar_attributable("sa", (&s, &rng), |(s, _rng)| Ok(*s));
+//!     let _: Provable<_> = compute_scalar_provable("pv", &x, |x| Ok(*x));
+//!
+//!     // A secret dependency only contributes its failures: fail(p') = p.
+//!     let pd = compute_scalar_provable("pd", (), |()| Ok(1u64));
+//!     let _: Provable<_> = pd.when(&s)?;
+//!     let pubd = compute_scalar_public("pubd", (), |()| Ok(1u64));
+//!     let _: Provable<_> = pubd.when(&s)?;
+//!     let sd = compute_scalar_secret("sd", (), |()| Ok(1u64));
+//!     let _: Secret<_> = sd.when(&pv_dep(&x))?;
 //!     Ok(())
 //! }
 //! ```
@@ -134,6 +155,68 @@
 //! struct Laundered<SP: SessionParameters>(Unattributable<Scalar<SP, u64>>);
 //!
 //! impl<SP: SessionParameters> ScalarArg<SP, Pub> for Laundered<SP> {
-//!     type Item = u64;
+//!     type Extract = ByRef<u64>;
+//! }
+//! ```
+//!
+//! The RNG in a public computation:
+//!
+//! ```compile_fail
+//! use ayatori::protocol_author_api::SessionParameters;
+//! use nodetest::*;
+//!
+//! fn graph<SP: SessionParameters>() {
+//!     let rng = secret_rng::<SP>();
+//!     let _ = compute_scalar_public("p", &rng, |_rng| Ok(1u64));
+//! }
+//! ```
+//!
+//! The RNG in a provable computation:
+//!
+//! ```compile_fail
+//! use ayatori::protocol_author_api::SessionParameters;
+//! use nodetest::*;
+//!
+//! fn graph<SP: SessionParameters>() {
+//!     let rng = secret_rng::<SP>();
+//!     let _ = compute_scalar_provable("p", &rng, |_rng| Ok(1u64));
+//! }
+//! ```
+//!
+//! A secret node in a provable computation:
+//!
+//! ```compile_fail
+//! use ayatori::protocol_author_api::SessionParameters;
+//! use nodetest::*;
+//!
+//! fn graph<SP: SessionParameters>() {
+//!     let rng = secret_rng::<SP>();
+//!     let s = compute_scalar_secret("s", &rng, |_rng| Ok(1u64));
+//!     let _ = compute_scalar_provable("p", &s, |s| Ok(*s));
+//! }
+//! ```
+//!
+//! The RNG as a dependency:
+//!
+//! ```compile_fail
+//! use ayatori::protocol_author_api::SessionParameters;
+//! use nodetest::*;
+//!
+//! fn graph<SP: SessionParameters>() {
+//!     let rng = secret_rng::<SP>();
+//!     let s = compute_scalar_secret("s", (), |()| Ok(1u64));
+//!     let _ = s.when(&rng);
+//! }
+//! ```
+//!
+//! The RNG taken by reference:
+//!
+//! ```compile_fail
+//! use ayatori::protocol_author_api::SessionParameters;
+//! use nodetest::*;
+//!
+//! fn graph<SP: SessionParameters>() {
+//!     let rng = secret_rng::<SP>();
+//!     let _ = compute_scalar_secret("s", &rng, |_rng: &SP::Rng| Ok(1u64));
 //! }
 //! ```
