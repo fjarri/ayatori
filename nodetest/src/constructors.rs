@@ -45,7 +45,7 @@ pub fn public_input<SP: SessionParameters, T: Erasable>(name: &str) -> Public<Sc
 /// The session's RNG.
 ///
 /// A stand-in for the RNG node that will be passed to `build()`.
-/// It is secret data, so it has the class [`Opq`] (`p'`, opaque).
+/// It is secret data, so it has the class [`Opq`] (`opq`, opaque).
 #[must_use]
 pub fn secret_rng<SP: SessionParameters>() -> Opaque<Rng<SP>> {
     Node::new(Rng::new("rng"))

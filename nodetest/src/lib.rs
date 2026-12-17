@@ -24,7 +24,7 @@ mod tests;
 
 pub use classes::{
     AtLeast, Att, Attributable, Class, DependencyNode, Node, Opaque, Opq, Prov, Provable, Pub, Public, Unatt,
-    Unattributable, Weaker,
+    Unattributable, WithDependency,
 };
 pub use constructors::{
     compute_scalar_attributable, compute_scalar_opaque, compute_scalar_provable, compute_scalar_public,

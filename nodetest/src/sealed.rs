@@ -13,7 +13,7 @@ pub trait Class {}
 
 pub trait AtLeast<T> {}
 
-pub trait Weaker<O> {}
+pub trait WithDependency<O> {}
 
 pub trait ScalarArg<SP: SessionParameters> {
     fn node(&self) -> ScalarRef<SP>;

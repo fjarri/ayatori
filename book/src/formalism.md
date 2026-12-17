@@ -298,12 +298,12 @@ When a rule below requires an argument of class `x`, an argument of any stronger
 ## Provability and attributability propagation
 
 The class of every node is computed from the classes of its arguments and the kind of its function.
-For brevity, let `w` be the **weakest class among all the arguments** of a node (scalar and mapping alike).
+Let `weakest` be the **weakest class among all the arguments** of a node (scalar and mapping alike).
 
-**General rule: public in, public out.** If all arguments are `pub` (`w = pub`), the result is `pub`,
+**General rule: public in, public out.** If all arguments are `pub` (`weakest = pub`), the result is `pub`,
 whatever the kind of the function. A function of public data alone cannot fail because of another party's behaviour; if it does fail, the public data was bad, which is a misconfiguration (a runtime error), not a protocol failure.
 
-The rules for each function below apply when `w` is weaker than `pub`.
+The rules for each function below apply when `weakest` is weaker than `pub`.
 
 ### Dependencies
 
@@ -312,7 +312,7 @@ A node's class describes two things: which failures can prevent the node from be
 So for a dependency we only look at its *failure part*, which is its class with reproducibility forgotten:
 
 ```ignore
-fail(pub) = pub
+fail(pub)   = pub
 fail(prov)  = prov
 fail(opq)   = prov
 fail(att)   = att
@@ -334,9 +334,9 @@ This also matches how evidence is verified. To check a failure in a node's subgr
 ### Scalar functions
 
 ```ignore
-sf-inf: w
+sf-inf: weakest
 sf-u:   unatt
-sf-a:   att  if w >= att,  else unatt
+sf-a:   att if weakest >= att, else unatt
 ```
 An infallible function adds no new failures, so its result is exactly as good as its weakest argument.
 An unattributable failure makes everything downstream unattributable.
@@ -347,21 +347,21 @@ If a check only needs one party's messages, it should be done beforehand in an `
 ### Mapping functions
 
 ```ignore
-mf-inf: w
+mf-inf: weakest
 mf-u:   unatt
-mf-a:   prov   if w >= prov,
-        att    if w >= att,
+mf-a:   prov if weakest >= prov,
+        att  if weakest >= att,
         else unatt
 ```
 `mf-a` is where provability is *created*. If entry `id` fails, the blame is on `id`.
-If every input is reproducible (`w` is `prov` or stronger), the evidence is the messages from `id` that went into the computation, and the verifier re-runs the function on them.
+If every input is reproducible (`weakest` is `prov` or stronger), the evidence is the messages from `id` that went into the computation, and the verifier re-runs the function on them.
 If some input is not reproducible (`opq`), the verifier cannot re-run the function, so the failure is only attributable.
 
 ### Forks and merges
 
 ```ignore
 fork:  both outputs get the class an `sf` of the same kind would get
-merge: w
+merge: weakest
 ```
 A fork is a scalar function with two outputs, so the scalar rules apply to it,
 with `fork-inf`, `fork-u` and `fork-a` kinds; which output is created is determined by the inputs, so it does not affect reproducibility.
@@ -377,21 +377,21 @@ With mutually exclusive arguments, which branch is taken is decided by the fork'
 In the error-round example above, assuming `fork_check`, `sf_prove` and `sf_resolve` are infallible and `mf_verify` is `mf-a`, and `xs` is a collected `opq[s]`:
 
 ```ignore
-ok | bad = fork_check(xs)                                        // opq[s], opq[s]
-proof    = sf_prove(secret-data) when bad                        // opq[s]
+ok | bad   = fork_check(xs)                                        // opq[s], opq[s]
+proof      = sf_prove(secret-data) when bad                        // opq[s]
 sent_proof = send-broadcast-message(:proof, proof, all_parties)  // fail(opq) = prov -> prov[sent]
-verified = mf_verify(public-data, x, proofs) when bad            // mf-a, w = prov, fail(bad) = prov -> prov[m]
-all_ok   = collect(verified, P)                                  // opq[s]
-resolved = sf_resolve(all_ok) when sent_proof                    // opq[s]
-result   = merge(ok, resolved)                                   // opq[s]
+verified   = mf_verify(public-data, x, proofs) when bad            // mf-a, weakest = prov, fail(bad) = prov -> prov[m]
+all_ok     = collect(verified, P)                                  // opq[s]
+resolved   = sf_resolve(all_ok) when sent_proof                    // opq[s]
+result     = merge(ok, resolved)                                   // opq[s]
 ```
 The initially unattributable failure has been turned into a provable one.
 
 ### Collecting
 
 ```ignore
-collect: opq  if w is prov,
-         w   otherwise
+collect: opq      if weakest is prov,
+         weakest  otherwise
 ```
 `collect` itself does not fail (it just waits for a quorum), so it keeps the failures of its argument as they are.
 But the collected value combines values that depend on messages from several parties, so it is no longer reproducible: a provable mapping becomes an `opq` scalar.
@@ -401,15 +401,15 @@ data is pointless, as discussed above.)
 ### Sending and receiving
 
 ```ignore
-send-broadcast-message(L, s, P)   -> fail(w)[sent]
-send-direct-message(L, m, P)      -> fail(w)[sent]
-send-forwarded(L, fwd, P, P)      -> fail(w)[sent] == prov[sent]
+send-broadcast-message(L, s, P)   -> fail(weakest)[sent]
+send-direct-message(L, m, P)      -> fail(weakest)[sent]
+send-forwarded(L, fwd, P, P)      -> fail(weakest)[sent] == prov[sent]
 ```
 Sending is unconditional and delivery is not checked, so the send itself never fails.
 But a send only happens once the value being sent has been computed, so any failure that could prevent that value from being computed can also prevent anything that waits on the send.
 On the other hand, a `sent` node carries no value, so it is always reproducible. Hence the result takes the failure part of its argument's class.
 (Since a `sent` node is always reproducible, `fail` does not change its class, so a `sent` node used as a dependency contributes its class as is.)
-(For `send-forwarded`, the only argument is the `fwd`, which comes straight from a `receive-forwardable` leaf, so `w = prov`. As for any node, unattributable failures elsewhere can still weaken it through its dependencies.)
+(For `send-forwarded`, the only argument is the `fwd`, which comes straight from a `receive-forwardable` leaf, so `weakest = prov`. As for any node, unattributable failures elsewhere can still weaken it through its dependencies.)
 
 ```ignore
 receive-broadcast-message(L)                                        -> prov[m]
@@ -437,16 +437,16 @@ Annotating the RNG example from the beginning of the chapter, assuming `sf_rng` 
 infallible and `mf_check_range` is `mf-a`:
 
 ```ignore
-my_x    = sf_rng(secret-data)                            // sf-inf, w = opq     -> opq[s]
-sent_x  = send-broadcast-message(:x, my_x, all_parties)  // send,   fail(opq)   -> prov[sent]
-x       = receive-broadcast-message(:x)                  //                     -> prov[m]
-x_valid = mf_check_range(public-data, x)                 // mf-a,   w = prov    -> prov[m]
-xs      = collect(x_valid, all_parties)                  // collect, w = prov   -> opq[s]
-result  = sf_sum(public-data, xs) when sent_x            // sf-inf, w = opq     -> opq[s]
+my_x    = sf_rng(secret-data)                            // sf-inf,  weakest = opq   -> opq[s]
+sent_x  = send-broadcast-message(:x, my_x, all_parties)  // send,    fail(opq)       -> prov[sent]
+x       = receive-broadcast-message(:x)                  //                          -> prov[m]
+x_valid = mf_check_range(public-data, x)                 // mf-a,    weakest = prov  -> prov[m]
+xs      = collect(x_valid, all_parties)                  // collect, weakest = prov  -> opq[s]
+result  = sf_sum(public-data, xs) when sent_x            // sf-inf,  weakest = opq   -> opq[s]
 ```
 The output is `opq[s]`: every failure that can happen in this protocol is provable.
 If instead `sf_sum` could fail with an attributable error (say, if it checked something across all
-contributions), it would be `sf-a` with `w = opq`, giving `att[s]`: still attributable,
+contributions), it would be `sf-a` with `weakest = opq`, giving `att[s]`: still attributable,
 but no longer provable.
 
 

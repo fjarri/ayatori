@@ -31,7 +31,7 @@
 //!     let _: Attributable<_> = compute_scalar_attributable("sa", (&s, &rng), |(s, _rng)| Ok(*s));
 //!     let _: Provable<_> = compute_scalar_provable("pv", &x, |x| Ok(*x));
 //!
-//!     // An opaque dependency only contributes its failures: fail(p') = p.
+//!     // An opaque dependency only contributes its failures: fail(opq) = prov.
 //!     let pd = compute_scalar_provable("pd", (), |()| Ok(1u64));
 //!     let _: Provable<_> = pd.when(&s)?;
 //!     let pubd = compute_scalar_public("pubd", (), |()| Ok(1u64));

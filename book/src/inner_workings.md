@@ -170,9 +170,9 @@ TODO: exposing `sent-dm|L` seems to be a remainder from earlier days when messag
 Classes:
 
 - Serializing and signing cannot fail, so `serialize-and-sign-scalar` and `serialize-and-sign-mapping` are `sf-inf` and `mf-inf` correspondingly, with normal provability propagation.
-- `sent-bc|L` and `sent-all|L` are `sent` nodes and follow the formalism's rule: their class is `fail(w)`.
+- `sent-bc|L` and `sent-all|L` are `sent` nodes and follow the formalism's rule: their class is `fail(weakest)`.
   `send_all` turns the internal `sent-dm|L` mapping directly into a `sent` node; it waits for all of `P` like a `collect`, but since a `sent` node has no value, the `collect` rule (`prov` becomes `opq`) does not apply.
-- `sent-dm|L` is an internal mapping with `()` values, of class `fail(w)` as well.
+- `sent-dm|L` is an internal mapping with `()` values, of class `fail(weakest)` as well.
 
 `serialize-and-sign-scalar` and `serialize-and-sign-mapping` serialize the given value (the scalar, or the entry of the mapping for the given destination), attach the metadata to it, and sign the whole package.
 The metadata consists of:
