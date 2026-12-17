@@ -19,7 +19,7 @@ use core::{
 use derive_where::derive_where;
 
 use crate::{
-    classes::{AtLeast, Class, Classified},
+    classes::{AtLeast, Class, Node},
     entities::{
         Erasable, MaybeAttributableError, RuntimeError, SessionParameters, ThirdPartyError, UnattributableError,
         UnattributableFailure, Value,
@@ -199,13 +199,13 @@ pub trait ScalarArg<SP: SessionParameters, C: Class>: sealed::ScalarArg<SP> {
     type Extract: ExtractArg;
 }
 
-impl<SP: SessionParameters, C1: Class, T> sealed::ScalarArg<SP> for Classified<C1, Scalar<SP, T>> {
+impl<SP: SessionParameters, C1: Class, T> sealed::ScalarArg<SP> for Node<C1, Scalar<SP, T>> {
     fn node(&self) -> ScalarRef<SP> {
         self.node.node.clone()
     }
 }
 
-impl<SP, T, C, C1> ScalarArg<SP, C> for Classified<C1, Scalar<SP, T>>
+impl<SP, T, C, C1> ScalarArg<SP, C> for Node<C1, Scalar<SP, T>>
 where
     SP: SessionParameters,
     T: Erasable,
@@ -215,13 +215,13 @@ where
     type Extract = ByRef<T>;
 }
 
-impl<SP: SessionParameters, C1: Class> sealed::ScalarArg<SP> for Classified<C1, Rng<SP>> {
+impl<SP: SessionParameters, C1: Class> sealed::ScalarArg<SP> for Node<C1, Rng<SP>> {
     fn node(&self) -> ScalarRef<SP> {
         self.node.node.clone()
     }
 }
 
-impl<SP, C, C1> ScalarArg<SP, C> for Classified<C1, Rng<SP>>
+impl<SP, C, C1> ScalarArg<SP, C> for Node<C1, Rng<SP>>
 where
     SP: SessionParameters,
     C: Class,

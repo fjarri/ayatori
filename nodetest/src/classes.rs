@@ -1,10 +1,10 @@
 //! Failure classes of nodes.
 //!
-//! Every node the user gets is wrapped in [`Classified`], parametrized by a class marker:
+//! Every node the user gets is wrapped in [`Node`], parametrized by a class marker:
 //! [`Pub`] (`pub`, public), [`Prov`] (`p`, provable), [`Sec`] (`p'`, provable but not reproducible,
 //! e.g. depending on secret data), [`Att`] (`a`, attributable) or [`Unatt`] (`u`, unattributable).
 //!
-//! The wrapped node cannot be extracted, `Classified` can only be created by the constructors
+//! The wrapped node cannot be extracted, `Node` can only be created by the constructors
 //! in this crate, and all the class traits are sealed, so the class of a node cannot be forged.
 //!
 //! The classes are ordered `Pub > Prov > Sec > Att > Unatt`. [`AtLeast`] encodes this order
@@ -135,27 +135,27 @@ impl_weaker!(Unatt, Unatt => Unatt);
 
 /// A node `N` of class `C`.
 #[derive_where(Debug; N)]
-pub struct Classified<C: Class, N> {
+pub struct Node<C: Class, N> {
     pub(crate) node: N,
     class: PhantomData<C>,
 }
 
 /// A public node.
-pub type Public<N> = Classified<Pub, N>;
+pub type Public<N> = Node<Pub, N>;
 
 /// A provable node.
-pub type Provable<N> = Classified<Prov, N>;
+pub type Provable<N> = Node<Prov, N>;
 
 /// A provable, but not reproducible node.
-pub type Secret<N> = Classified<Sec, N>;
+pub type Secret<N> = Node<Sec, N>;
 
 /// An attributable node.
-pub type Attributable<N> = Classified<Att, N>;
+pub type Attributable<N> = Node<Att, N>;
 
 /// An unattributable node.
-pub type Unattributable<N> = Classified<Unatt, N>;
+pub type Unattributable<N> = Node<Unatt, N>;
 
-impl<C: Class, N> Classified<C, N> {
+impl<C: Class, N> Node<C, N> {
     pub(crate) fn new(node: N) -> Self {
         Self {
             node,
@@ -164,11 +164,11 @@ impl<C: Class, N> Classified<C, N> {
     }
 
     /// Casts to a weaker (or the same) class.
-    pub fn cast<T: Class>(self) -> Classified<T, N>
+    pub fn cast<T: Class>(self) -> Node<T, N>
     where
         C: AtLeast<T>,
     {
-        Classified::new(self.node)
+        Node::new(self.node)
     }
 
     /// Casts to [`Att`].
@@ -181,7 +181,7 @@ impl<C: Class, N> Classified<C, N> {
 
     /// Casts to [`Unatt`].
     pub fn into_unattributable(self) -> Unattributable<N> {
-        Classified::new(self.node)
+        Node::new(self.node)
     }
 }
 
@@ -196,14 +196,14 @@ impl<SP: SessionParameters, T> sealed::DependencyNode<SP> for Scalar<SP, T> {
 
 impl<SP: SessionParameters, T> DependencyNode<SP> for Scalar<SP, T> {}
 
-impl<C: Class, SP: SessionParameters, T> Classified<C, Scalar<SP, T>> {
+impl<C: Class, SP: SessionParameters, T> Node<C, Scalar<SP, T>> {
     /// Adds a dependency: the node will not be computed until `dependency` is available.
     ///
     /// The result has the weaker of the two classes.
     ///
     /// Fails if the node is already used by other nodes (as an argument or a dependency):
     /// dependencies must be added before that, to avoid having several different nodes with the same output slot.
-    pub fn when<D, M>(self, dependency: &Classified<D, M>) -> Result<Classified<C::Output, Scalar<SP, T>>, RuntimeError>
+    pub fn when<D, M>(self, dependency: &Node<D, M>) -> Result<Node<C::Output, Scalar<SP, T>>, RuntimeError>
     where
         D: Class,
         M: DependencyNode<SP>,
@@ -211,6 +211,6 @@ impl<C: Class, SP: SessionParameters, T> Classified<C, Scalar<SP, T>> {
     {
         self.node
             .with_dependency(sealed::DependencyNode::dependency_ref(&dependency.node))
-            .map(Classified::new)
+            .map(Node::new)
     }
 }

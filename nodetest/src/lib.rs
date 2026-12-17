@@ -23,7 +23,7 @@ mod sealed;
 mod tests;
 
 pub use classes::{
-    AtLeast, Att, Attributable, Class, Classified, DependencyNode, Prov, Provable, Pub, Public, Sec, Secret, Unatt,
+    AtLeast, Att, Attributable, Class, DependencyNode, Node, Prov, Provable, Pub, Public, Sec, Secret, Unatt,
     Unattributable, Weaker,
 };
 pub use constructors::{

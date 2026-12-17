@@ -25,7 +25,7 @@
 //! with `compute_scalar_unattributable`, since its failures can no longer be blamed on anyone.
 
 use crate::{
-    classes::{Att, Attributable, Classified, Prov, Provable, Pub, Public, Sec, Secret, Unatt, Unattributable},
+    classes::{Att, Attributable, Node, Prov, Provable, Pub, Public, Sec, Secret, Unatt, Unattributable},
     entities::{
         Erasable, MaybeAttributableError, SessionParameters, ThirdPartyError, UnattributableError,
         UnattributableFailure,
@@ -39,7 +39,7 @@ type Refs<'a, A> = <A as ExtractArgs>::Refs<'a>;
 /// A `public-data` leaf: a public input of the protocol.
 #[must_use]
 pub fn public_input<SP: SessionParameters, T: Erasable>(name: &str) -> Public<Scalar<SP, T>> {
-    Classified::new(Scalar::new(ScalarKind::PublicInput { name: name.into() }))
+    Node::new(Scalar::new(ScalarKind::PublicInput { name: name.into() }))
 }
 
 /// The session's RNG.
@@ -48,7 +48,7 @@ pub fn public_input<SP: SessionParameters, T: Erasable>(name: &str) -> Public<Sc
 /// It is secret data, so it has the class [`Sec`] (`p'`).
 #[must_use]
 pub fn secret_rng<SP: SessionParameters>() -> Secret<Rng<SP>> {
-    Classified::new(Rng::new("rng"))
+    Node::new(Rng::new("rng"))
 }
 
 fn compute_scalar<SP: SessionParameters, R>(
@@ -75,7 +75,7 @@ where
     F: 'static + Send + Sync + for<'a> Fn(Refs<'a, A::Types>) -> Result<R, UnattributableError>,
 {
     let function = ScalarFunction::Infallible(erase_scalar_fn::<A::Types, _, _, _>(function));
-    Classified::new(compute_scalar(name, args.nodes(), function))
+    Node::new(compute_scalar(name, args.nodes(), function))
 }
 
 /// `sf-inf(s...) -> s` with `Provable` (or stronger) arguments.
@@ -87,7 +87,7 @@ where
     F: 'static + Send + Sync + for<'a> Fn(Refs<'a, A::Types>) -> Result<R, UnattributableError>,
 {
     let function = ScalarFunction::Infallible(erase_scalar_fn::<A::Types, _, _, _>(function));
-    Classified::new(compute_scalar(name, args.nodes(), function))
+    Node::new(compute_scalar(name, args.nodes(), function))
 }
 
 /// `sf-inf(s...) -> s` with `Secret` (or stronger) arguments, e.g. using the RNG or other secret data.
@@ -99,7 +99,7 @@ where
     F: 'static + Send + Sync + for<'a> Fn(Refs<'a, A::Types>) -> Result<R, UnattributableError>,
 {
     let function = ScalarFunction::Infallible(erase_scalar_fn::<A::Types, _, _, _>(function));
-    Classified::new(compute_scalar(name, args.nodes(), function))
+    Node::new(compute_scalar(name, args.nodes(), function))
 }
 
 /// `sf-a(s...) -> s` (or `sf-inf`) with `Attributable` (or stronger) arguments.
@@ -111,7 +111,7 @@ where
     F: 'static + Send + Sync + for<'a> Fn(Refs<'a, A::Types>) -> Result<R, MaybeAttributableError<ThirdPartyError<SP>>>,
 {
     let function = ScalarFunction::Attributable(erase_scalar_fn::<A::Types, _, _, _>(function));
-    Classified::new(compute_scalar(name, args.nodes(), function))
+    Node::new(compute_scalar(name, args.nodes(), function))
 }
 
 /// Any scalar function with arguments of any class.
@@ -123,5 +123,5 @@ where
     F: 'static + Send + Sync + for<'a> Fn(Refs<'a, A::Types>) -> Result<R, UnattributableFailure>,
 {
     let function = ScalarFunction::Unattributable(erase_scalar_fn::<A::Types, _, _, _>(function));
-    Classified::new(compute_scalar(name, args.nodes(), function))
+    Node::new(compute_scalar(name, args.nodes(), function))
 }
