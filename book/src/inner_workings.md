@@ -115,6 +115,35 @@ The requirement itself (distinct user-provided names) is not checked at the mome
 So two calls of the same protocol with different prefixes never clash, and neither do their messages.
 
 
+## Randomness
+
+In the [previous chapter](./formalism.md) the RNG is part of `secret-data`: a `p'[s]` leaf that functions take as an ordinary scalar argument, such as `sf_rng(secret-data)`.
+This silently assumes that every function using it (including every call of a mapping function with different IDs) gets randomness of its own, as if the RNG were seeded anew on every use.
+An ordinary scalar node does not behave like that: it has one value, stored in its slot once and passed by reference to every function that uses it.
+Several functions sharing one RNG state would need mutable access to it, which would force them to run one after another and make the results depend on the order in which they run.
+
+So in code the RNG is a separate node type, `Rng`, passed to the protocol's `build()` together with the other inputs.
+For the purposes of provability propagation it is a regular `p'[s]` leaf (it has the class `Sec`), and it can be used as an argument of any function that accepts `p'` (or weaker) arguments.
+What differs is its value:
+
+- the RNG node's slot holds an **RNG source**, created from the RNG the user passes to the session;
+- whenever a function that takes the RNG as an argument is called, a fresh RNG is derived from the source for that particular call, and passed to the function by value (`SP::Rng`, not `&SP::Rng`).
+
+That is, the RNG is a scalar node that does not have the same value on every use; its value is generated anew on every function call.
+
+The RNG for a call is derived deterministically from the source and the identity of the call: the slot name of the node being computed (and, for a mapping function, the ID of the entry being computed).
+This gives every call an independent stream regardless of how the calls are scheduled, and makes a whole session reproducible from a single seed in development settings.
+Since nothing built on a `p'` node can lead to a provable failure, evidence verification never needs to recompute a value derived from the RNG, so this reproducibility is only a convenience for development, not a security requirement.
+
+<!-- TODO: the derivation requires something like `SP::Rng: SeedableRng`, and a hash/KDF to derive child seeds. -->
+
+Because of the different value semantics, the RNG node is restricted compared to other scalar nodes:
+
+- it cannot be used as a dependency (it is a leaf that is available from the start, so a dependency on it would be meaningless);
+- it cannot be sent: its stored value is the RNG source, from which all of this party's randomness in the session is derived, so it must never leave the party.
+  To send random data, it has to be generated in a function taking the RNG as an argument, and the resulting scalar sent instead.
+
+
 ## Sending messages
 
 `send-broadcast-message(L, s, P)` expands into two nodes internally:
