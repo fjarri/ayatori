@@ -16,10 +16,10 @@ use derive_where::derive_where;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    classes::{Fail, Node, Prov},
+    classes::{Fail, Prov},
     constructors::Collection,
     entities::{Erasable, PartyGroup, SessionParameters},
-    nodes::{Forwardable, Label, Mapping, NodeKind, Scalar, Sent},
+    nodes::{Forwardable, Label, Mapping, Node, NodeKind, Scalar, Sent},
 };
 
 /// A type that can be sent in a message.

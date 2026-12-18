@@ -22,10 +22,7 @@ mod sealed;
 #[cfg(test)]
 mod tests;
 
-pub use classes::{
-    Att, Class, Collected, DependencyNode, Dependent, Fail, Node, Opq, Prov, Pub, Unatt, WeakensTo, Weakest,
-    WithDependency,
-};
+pub use classes::{Att, Class, Collected, Fail, Opq, Prov, Pub, Unatt, WeakensTo, Weakest, WithDependency};
 pub use constructors::{
     Collection, Forked, Merged, collect, collect_into, compute_fork_attributable, compute_fork_opaque,
     compute_fork_provable, compute_fork_public, compute_fork_unattributable, compute_mapping_attributable,
@@ -39,4 +36,4 @@ pub use messages::{
     BroadcastMessageIn, BroadcastMessageOut, DirectMessageIn, DirectMessageOut, ForwardedMessageIn,
     ForwardedMessageOut, MessageValue, broadcast_message, direct_message, forwarded_message,
 };
-pub use nodes::{Forwardable, Mapping, Rng, Scalar, Sent};
+pub use nodes::{DependencyNode, Dependent, Forwardable, Mapping, Node, Rng, Scalar, Sent};

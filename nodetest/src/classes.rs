@@ -19,15 +19,7 @@
 //! - [`Collected`] is the class of a `collect` result;
 //! - [`Weakest`] is the weakest of two classes (used for `merge`).
 
-use core::marker::PhantomData;
-
-use derive_where::derive_where;
-
-use crate::{
-    entities::{RuntimeError, SessionParameters},
-    nodes::{Mapping, NodeRef, Scalar, Sent},
-    sealed,
-};
+use crate::sealed;
 
 /// A failure class marker.
 pub trait Class: sealed::Class + 'static {}
@@ -236,100 +228,3 @@ impl_with_dependency!(Unatt, Prov => Unatt);
 impl_with_dependency!(Unatt, Opq => Unatt);
 impl_with_dependency!(Unatt, Att => Unatt);
 impl_with_dependency!(Unatt, Unatt => Unatt);
-
-/// A node `N` of class `C`.
-#[derive_where(Debug; N)]
-pub struct Node<C: Class, N> {
-    pub(crate) node: N,
-    class: PhantomData<C>,
-}
-
-impl<C: Class, N> Node<C, N> {
-    pub(crate) fn new(node: N) -> Self {
-        Self {
-            node,
-            class: PhantomData,
-        }
-    }
-
-    /// Casts to a weaker (or the same) class.
-    pub fn weaken_to<T: Class>(self) -> Node<T, N>
-    where
-        C: WeakensTo<T>,
-    {
-        Node::new(self.node)
-    }
-}
-
-/// A node type that can be used as a dependency.
-pub trait DependencyNode<SP: SessionParameters>: sealed::DependencyNode<SP> {}
-
-impl<SP: SessionParameters, T> sealed::DependencyNode<SP> for Scalar<SP, T> {
-    fn dependency_ref(&self) -> NodeRef<SP> {
-        self.node.clone()
-    }
-}
-
-impl<SP: SessionParameters, T> DependencyNode<SP> for Scalar<SP, T> {}
-
-impl<SP: SessionParameters> sealed::DependencyNode<SP> for Sent<SP> {
-    fn dependency_ref(&self) -> NodeRef<SP> {
-        self.node.clone()
-    }
-}
-
-impl<SP: SessionParameters> DependencyNode<SP> for Sent<SP> {}
-
-/// A node type that can have dependencies.
-pub trait Dependent: sealed::Dependent<Self::Params> {
-    /// The session parameters of the node.
-    type Params: SessionParameters;
-}
-
-impl<SP: SessionParameters, T> sealed::Dependent<SP> for Scalar<SP, T> {
-    fn with_dependency(self, dependency: NodeRef<SP>) -> Result<Self, RuntimeError> {
-        self.node.with_dependency(dependency).map(Self::from_node)
-    }
-}
-
-impl<SP: SessionParameters, T> Dependent for Scalar<SP, T> {
-    type Params = SP;
-}
-
-impl<SP: SessionParameters, T> sealed::Dependent<SP> for Mapping<SP, T> {
-    fn with_dependency(self, dependency: NodeRef<SP>) -> Result<Self, RuntimeError> {
-        self.node.with_dependency(dependency).map(Self::from_node)
-    }
-}
-
-impl<SP: SessionParameters, T> Dependent for Mapping<SP, T> {
-    type Params = SP;
-}
-
-impl<SP: SessionParameters> sealed::Dependent<SP> for Sent<SP> {
-    fn with_dependency(self, dependency: NodeRef<SP>) -> Result<Self, RuntimeError> {
-        self.node.with_dependency(dependency).map(|node| Self { node })
-    }
-}
-
-impl<SP: SessionParameters> Dependent for Sent<SP> {
-    type Params = SP;
-}
-
-impl<C: Class, N: Dependent> Node<C, N> {
-    /// Adds a dependency: the node will not be computed until `dependency` is available.
-    ///
-    /// The resulting class is given by [`WithDependency`].
-    ///
-    /// Fails if the node is already used by other nodes (as an argument or a dependency):
-    /// dependencies must be added before that, to avoid having several different nodes with the same output slot.
-    pub fn when<D, M>(self, dependency: &Node<D, M>) -> Result<Node<C::Output, N>, RuntimeError>
-    where
-        D: Class,
-        M: DependencyNode<N::Params>,
-        C: WithDependency<D>,
-    {
-        sealed::Dependent::with_dependency(self.node, sealed::DependencyNode::dependency_ref(&dependency.node))
-            .map(Node::new)
-    }
-}

@@ -44,7 +44,7 @@
 use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
 
 use crate::{
-    classes::{Att, Class, Collected, Node, Opq, Prov, Pub, Unatt, Weakest},
+    classes::{Att, Class, Collected, Opq, Prov, Pub, Unatt, Weakest},
     entities::{
         Either, Erasable, MaybeAttributableError, NonAdversarialError, PartyGroup, RuntimeError, SenderError,
         SessionParameters, ThirdPartyError, UnattributableFailure,
@@ -53,7 +53,7 @@ use crate::{
         ExtractArgs, FnArgs, MappingFn, MappingFunction, ScalarFn, ScalarFunction, erase_fork_fn, erase_mapping_fn,
         erase_scalar_fn,
     },
-    nodes::{Mapping, NodeKind, NodeRef, Rng, Scalar, Sent, Side, mutually_exclusive},
+    nodes::{Mapping, Node, NodeKind, NodeRef, Rng, Scalar, Sent, Side, mutually_exclusive},
 };
 
 type Refs<'a, SP, A> = <A as ExtractArgs<SP>>::Refs<'a>;

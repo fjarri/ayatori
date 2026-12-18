@@ -22,12 +22,12 @@ use core::{
 use derive_where::derive_where;
 
 use crate::{
-    classes::{Class, Node, WeakensTo},
+    classes::{Class, WeakensTo},
     entities::{
         Either, Erasable, MaybeAttributableError, NonAdversarialError, RuntimeError, SenderError, SessionParameters,
         ThirdPartyError, UnattributableFailure, Value,
     },
-    nodes::{Mapping, NodeRef, Rng, RngSource, Scalar},
+    nodes::{Mapping, Node, NodeRef, Rng, RngSource, Scalar},
     sealed,
 };
 
