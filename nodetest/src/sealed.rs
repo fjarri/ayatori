@@ -14,13 +14,19 @@ use crate::{
 
 pub trait Class {}
 
-pub trait AtLeast<T> {}
+pub trait WeakensTo<T> {}
 
 pub trait WithDependency<O> {}
 
 pub trait Fail {}
 
 pub trait Collected {}
+
+pub trait Weakest<O> {}
+
+pub trait Mergeable<SP: SessionParameters, Other> {
+    fn merge_ref(&self) -> NodeRef<SP>;
+}
 
 pub trait FnKind {}
 

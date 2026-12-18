@@ -25,6 +25,9 @@
 //!
 //! (*) or stronger, implicitly cast.
 //!
+//! Forks (`compute_fork_*`) follow the same rules as scalar functions, with the function returning
+//! an [`Either`] instead of a value.
+//!
 //! There are no fallible provable scalar functions: as the formalism says, a fallible `sf` is never provable
 //! (provability is only created by `mf-a`), so `compute_scalar_provable` and `compute_scalar_opaque`
 //! take infallible functions only. For mappings, `mf-a` with reproducible arguments (`prov` or stronger)
@@ -38,20 +41,22 @@
 //! (it just never returns an attributable error), and an attributable function of `Unattributable` arguments
 //! with `compute_*_unattributable`, since its failures can no longer be blamed on anyone.
 
-use alloc::{collections::BTreeMap, format, vec::Vec};
+use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
 
 use crate::{
     classes::{
         Att, Attributable, Class, Collected, Node, Opaque, Opq, Prov, Provable, Pub, Public, Unatt, Unattributable,
+        Weakest,
     },
     entities::{
-        Erasable, MaybeAttributableError, NonAdversarialError, PartyGroup, SenderError, SessionParameters,
-        ThirdPartyError, UnattributableFailure,
+        Either, Erasable, MaybeAttributableError, NonAdversarialError, PartyGroup, RuntimeError, SenderError,
+        SessionParameters, ThirdPartyError, UnattributableFailure,
     },
     functions::{
-        ExtractArgs, FnArgs, MappingFn, MappingFunction, ScalarFn, ScalarFunction, erase_mapping_fn, erase_scalar_fn,
+        ExtractArgs, FnArgs, MappingFn, MappingFunction, ScalarFn, ScalarFunction, erase_fork_fn, erase_mapping_fn,
+        erase_scalar_fn,
     },
-    nodes::{Mapping, NodeKind, NodeRef, Rng, Scalar},
+    nodes::{Mapping, NodeKind, NodeRef, Rng, Scalar, Sent, Side, mutually_exclusive},
 };
 
 type Refs<'a, SP, A> = <A as ExtractArgs<SP>>::Refs<'a>;
@@ -159,6 +164,156 @@ where
 {
     let function = ScalarFunction::Unattributable(erase_scalar_fn::<SP, A::Types, _, _, _>(function));
     Node::new(compute_scalar(name, args.nodes(), function))
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Forks and merges
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// The two outputs of a fork, both of class `C`.
+pub type Forked<C, SP, L, R> = (Node<C, Scalar<SP, L>>, Node<C, Scalar<SP, R>>);
+
+fn compute_fork<SP: SessionParameters, C: Class, L, R>(
+    names: [&str; 3],
+    args: Vec<NodeRef<SP>>,
+    function: ScalarFunction<SP>,
+) -> Forked<C, SP, L, R> {
+    let [name, left_name, right_name] = names;
+    let fork = NodeRef::new(name, NodeKind::Fork { function, args });
+    let left = Scalar::new(
+        left_name,
+        NodeKind::ForkOutput {
+            fork: fork.clone(),
+            side: Side::Left,
+        },
+    );
+    let right = Scalar::new(
+        right_name,
+        NodeKind::ForkOutput {
+            fork,
+            side: Side::Right,
+        },
+    );
+    (Node::new(left), Node::new(right))
+}
+
+/// `left | right = fork(s...)` with `Public` arguments ("public in, public out").
+///
+/// `names` are the names of the fork itself, its left output, and its right output.
+/// Only the output corresponding to the returned [`Either`] variant is created.
+pub fn compute_fork_public<SP, A, L, R, F>(names: [&str; 3], args: A, function: F) -> Forked<Pub, SP, L, R>
+where
+    SP: SessionParameters,
+    A: FnArgs<SP, ScalarFn, Pub>,
+    L: Erasable,
+    R: Erasable,
+    F: 'static + Send + Sync + for<'a> Fn(Refs<'a, SP, A::Types>) -> Result<Either<L, R>, NonAdversarialError>,
+{
+    let function = ScalarFunction::Infallible(erase_fork_fn::<SP, A::Types, _, _, _, _>(function));
+    compute_fork(names, args.nodes(), function)
+}
+
+/// `fork-inf(s...)` with `Provable` (or stronger) arguments.
+pub fn compute_fork_provable<SP, A, L, R, F>(names: [&str; 3], args: A, function: F) -> Forked<Prov, SP, L, R>
+where
+    SP: SessionParameters,
+    A: FnArgs<SP, ScalarFn, Prov>,
+    L: Erasable,
+    R: Erasable,
+    F: 'static + Send + Sync + for<'a> Fn(Refs<'a, SP, A::Types>) -> Result<Either<L, R>, NonAdversarialError>,
+{
+    let function = ScalarFunction::Infallible(erase_fork_fn::<SP, A::Types, _, _, _, _>(function));
+    compute_fork(names, args.nodes(), function)
+}
+
+/// `fork-inf(s...)` with `Opaque` (or stronger) arguments.
+pub fn compute_fork_opaque<SP, A, L, R, F>(names: [&str; 3], args: A, function: F) -> Forked<Opq, SP, L, R>
+where
+    SP: SessionParameters,
+    A: FnArgs<SP, ScalarFn, Opq>,
+    L: Erasable,
+    R: Erasable,
+    F: 'static + Send + Sync + for<'a> Fn(Refs<'a, SP, A::Types>) -> Result<Either<L, R>, NonAdversarialError>,
+{
+    let function = ScalarFunction::Infallible(erase_fork_fn::<SP, A::Types, _, _, _, _>(function));
+    compute_fork(names, args.nodes(), function)
+}
+
+/// `fork-a(s...)` (or `fork-inf`) with `Attributable` (or stronger) arguments.
+pub fn compute_fork_attributable<SP, A, L, R, F>(names: [&str; 3], args: A, function: F) -> Forked<Att, SP, L, R>
+where
+    SP: SessionParameters,
+    A: FnArgs<SP, ScalarFn, Att>,
+    L: Erasable,
+    R: Erasable,
+    F: 'static
+        + Send
+        + Sync
+        + for<'a> Fn(Refs<'a, SP, A::Types>) -> Result<Either<L, R>, MaybeAttributableError<ThirdPartyError<SP>>>,
+{
+    let function = ScalarFunction::Attributable(erase_fork_fn::<SP, A::Types, _, _, _, _>(function));
+    compute_fork(names, args.nodes(), function)
+}
+
+/// Any fork function with arguments of any class.
+pub fn compute_fork_unattributable<SP, A, L, R, F>(names: [&str; 3], args: A, function: F) -> Forked<Unatt, SP, L, R>
+where
+    SP: SessionParameters,
+    A: FnArgs<SP, ScalarFn, Unatt>,
+    L: Erasable,
+    R: Erasable,
+    F: 'static + Send + Sync + for<'a> Fn(Refs<'a, SP, A::Types>) -> Result<Either<L, R>, UnattributableFailure>,
+{
+    let function = ScalarFunction::Unattributable(erase_fork_fn::<SP, A::Types, _, _, _, _>(function));
+    compute_fork(names, args.nodes(), function)
+}
+
+/// The result of [`merge`], of class `C`.
+pub type Merged<C, SP, L, R> = Node<C, Scalar<SP, Either<L, R>>>;
+
+fn merge_impl<SP: SessionParameters>(left: NodeRef<SP>, right: NodeRef<SP>) -> Result<NodeRef<SP>, RuntimeError> {
+    let name = format!("merged|{}-or-{}", left.node().name, right.node().name);
+    if !mutually_exclusive(&left, &right) {
+        return Err(RuntimeError::new(format!(
+            "Cannot create `{name}`: the arguments are not mutually exclusive \
+            (there is no fork such that one argument requires its left output, and the other its right output)"
+        )));
+    }
+    Ok(NodeRef::new(name, NodeKind::Merge { left, right }))
+}
+
+/// `merge(s, s) -> s`: joins the two paths of a fork back together.
+///
+/// The value is `Left` or `Right` depending on which argument was computed.
+/// The class is the weakest of the two arguments' classes.
+///
+/// Fails if the arguments are not mutually exclusive: there must be a fork such that one argument
+/// can only be computed if its left output is created, and the other if its right output is created.
+pub fn merge<SP, C1, C2, L, R>(
+    left: &Node<C1, Scalar<SP, L>>,
+    right: &Node<C2, Scalar<SP, R>>,
+) -> Result<Merged<C1::Output, SP, L, R>, RuntimeError>
+where
+    SP: SessionParameters,
+    C1: Weakest<C2>,
+    C2: Class,
+{
+    merge_impl(left.node.node.clone(), right.node.node.clone()).map(|node| Node::new(Scalar::from_node(node)))
+}
+
+/// `merge(sent, sent) -> sent`: available as soon as the send on either path has happened.
+///
+/// Same rules as for [`merge`].
+pub fn merge_sent<SP, C1, C2>(
+    left: &Node<C1, Sent<SP>>,
+    right: &Node<C2, Sent<SP>>,
+) -> Result<Node<C1::Output, Sent<SP>>, RuntimeError>
+where
+    SP: SessionParameters,
+    C1: Weakest<C2>,
+    C2: Class,
+{
+    merge_impl(left.node.node.clone(), right.node.node.clone()).map(|node| Node::new(Sent { node }))
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -289,7 +444,7 @@ where
 }
 
 fn collect_impl<SP, C, T>(
-    name: alloc::string::String,
+    name: String,
     arg: NodeRef<SP>,
     group: &impl PartyGroup<SP::Verifier>,
 ) -> Node<C, Scalar<SP, T>>

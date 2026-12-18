@@ -143,7 +143,7 @@
 //! use nodetest::*;
 //!
 //! struct Mine;
-//! impl AtLeast<Mine> for Unatt {}
+//! impl WeakensTo<Mine> for Unatt {}
 //! ```
 //!
 //! Implementing the argument traits:
@@ -481,5 +481,122 @@
 //!     let (_out, x_in) = direct_message::<SP, u64>("x");
 //!     let fwd = x_in.receive_forwardable();
 //!     let _ = compute_mapping_provable("m", &fwd, |_id, x: &u64| Ok(*x));
+//! }
+//! ```
+//!
+//! # Forks and merges
+//!
+//! The error-round example from the formalism, with every class annotated (compiles):
+//!
+//! ```
+//! use std::collections::BTreeSet;
+//!
+//! use ayatori::protocol_author_api::{RuntimeError, SenderError, SessionParameters, ThresholdGroup};
+//! use nodetest::*;
+//!
+//! fn error_round<SP: SessionParameters>(
+//!     all_parties: &BTreeSet<SP::Verifier>,
+//! ) -> Result<Opaque<Scalar<SP, Either<u64, u64>>>, RuntimeError> {
+//!     let modulus = public_input::<SP, u64>("modulus");
+//!     let secret = secret_input::<SP, u64>("secret");
+//!     let group = ThresholdGroup::new(all_parties);
+//!     let (_x_out, x_in) = broadcast_message::<SP, u64>("x");
+//!     let (proof_out, proof_in) = broadcast_message::<SP, u64>("proof");
+//!
+//!     let x: Provable<_> = x_in.receive();
+//!     let xs: Opaque<_> = collect(&x, &group);
+//!     let (ok, bad): (Opaque<_>, Opaque<_>) = compute_fork_opaque(["check", "ok", "bad"], &xs, |xs| {
+//!         let sum = xs.values().sum::<u64>();
+//!         Ok(if sum != 0 { Either::Left(sum) } else { Either::Right(()) })
+//!     });
+//!     let proof: Opaque<_> = compute_scalar_opaque("proof", &secret, |s| Ok(*s)).when(&bad)?;
+//!     let sent_proof: Provable<_> = proof_out.send(&proof, all_parties);
+//!     let proofs: Provable<_> = proof_in.receive();
+//!     let verified: Provable<_> =
+//!         compute_mapping_provable("verified", (&modulus, &x, &proofs), |_id, (m, x, p)| {
+//!             if (x + p) % m == 0 { Ok(()) } else { Err(SenderError::new("invalid proof").into()) }
+//!         })
+//!         .when(&bad)?;
+//!     let all_ok: Opaque<_> = collect(&verified, &group);
+//!     let resolved: Opaque<_> = compute_scalar_opaque("resolved", &all_ok, |_| Ok(0u64)).when(&sent_proof)?;
+//!     merge(&ok, &resolved)
+//! }
+//!
+//! fn classes<SP: SessionParameters>() -> Result<(), RuntimeError> {
+//!     let x = public_input::<SP, u64>("x");
+//!     let (l, r): (Attributable<_>, Attributable<_>) =
+//!         compute_fork_attributable(["f", "l", "r"], &x, |x| Ok(Either::<u64, u64>::Left(*x)));
+//!     let r2: Unattributable<_> = compute_scalar_unattributable("r2", &r, |r| Ok(*r));
+//!     let _: Unattributable<Scalar<SP, Either<u64, u64>>> = merge(&l, &r2)?;
+//!     let (pl, pr): (Public<_>, Public<_>) =
+//!         compute_fork_public(["g", "gl", "gr"], &x, |x| Ok(Either::<u64, u64>::Right(*x)));
+//!     let pr2: Provable<_> = compute_scalar_provable("pr2", &pr, |r| Ok(*r));
+//!     let _: Provable<_> = merge(&pl, &pr2)?;
+//!     Ok(())
+//! }
+//! ```
+//!
+//! A merge is not stronger than its weakest argument:
+//!
+//! ```compile_fail
+//! use std::collections::BTreeSet;
+//!
+//! use ayatori::protocol_author_api::{RuntimeError, SessionParameters};
+//! use nodetest::*;
+//!
+//! fn graph<SP: SessionParameters>() -> Result<(), RuntimeError> {
+//!     let x = public_input::<SP, u64>("x");
+//!     let (l, r) = compute_fork_public(["f", "l", "r"], &x, |x| Ok(Either::<u64, u64>::Left(*x)));
+//!     let r2 = compute_scalar_provable("r2", &r, |r| Ok(*r));
+//!     let _: Public<_> = merge(&l, &r2)?;
+//!     Ok(())
+//! }
+//! ```
+//!
+//! Merging a scalar with a `sent` node:
+//!
+//! ```compile_fail
+//! use std::collections::BTreeSet;
+//!
+//! use ayatori::protocol_author_api::{RuntimeError, SessionParameters};
+//! use nodetest::*;
+//!
+//! fn graph<SP: SessionParameters>(all_parties: &BTreeSet<SP::Verifier>) -> Result<(), RuntimeError> {
+//!     let x = public_input::<SP, u64>("x");
+//!     let (l, r) = compute_fork_public(["f", "l", "r"], &x, |x| Ok(Either::<u64, u64>::Left(*x)));
+//!     let (out, _in) = broadcast_message::<SP, u64>("m");
+//!     let sent = out.send(&r, all_parties);
+//!     let _ = merge(&l, &sent)?;
+//!     Ok(())
+//! }
+//! ```
+//!
+//! A mapping argument to a fork:
+//!
+//! ```compile_fail
+//! use std::collections::BTreeSet;
+//!
+//! use ayatori::protocol_author_api::{RuntimeError, SessionParameters};
+//! use nodetest::*;
+//!
+//! fn graph<SP: SessionParameters>() {
+//!     let m = compute_mapping_public("m", (), |_id, ()| Ok(1u64));
+//!     let _ = compute_fork_public(["f", "l", "r"], &m, |m| Ok(Either::<u64, u64>::Left(*m)));
+//! }
+//! ```
+//!
+//! A fallible fork with provable arguments (only `fork-inf` keeps provability):
+//!
+//! ```compile_fail
+//! use std::collections::BTreeSet;
+//!
+//! use ayatori::protocol_author_api::{RuntimeError, SessionParameters};
+//! use nodetest::*;
+//!
+//! fn graph<SP: SessionParameters>() {
+//!     let x = public_input::<SP, u64>("x");
+//!     let _ = compute_fork_provable(["f", "l", "r"], &x, |x| {
+//!         Err::<Either<u64, u64>, _>(UnattributableFailure::Failure("no".into()))
+//!     });
 //! }
 //! ```

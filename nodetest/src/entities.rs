@@ -84,3 +84,10 @@ impl From<SpuriousError> for UnattributableFailure {
         Self::Spurious(source)
     }
 }
+
+/// The result of a fork function, or the value of a `merge` node: one of two values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Either<L, R> {
+    Left(L),
+    Right(R),
+}

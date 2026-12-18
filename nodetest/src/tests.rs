@@ -9,8 +9,8 @@ use ayatori::{
 use rand_chacha::ChaCha8Rng;
 
 use crate::{
-    broadcast_message, collect, collect_into, compute_mapping_public, compute_scalar_public, direct_message,
-    public_input,
+    Either, broadcast_message, collect, collect_into, compute_fork_public, compute_mapping_public,
+    compute_scalar_public, direct_message, merge, merge_sent, public_input,
 };
 
 type SP = TestSessionParams<BinaryFormat, ChaCha8Rng>;
@@ -94,4 +94,85 @@ fn wrong_argument_shape_is_caught() {
             destinations: BTreeSet::new(),
         },
     );
+}
+
+fn fork_public(name: &str) -> crate::Forked<crate::Pub, SP, u64, u64> {
+    let x = public_input::<SP, u64>(name);
+    compute_fork_public([name, "left", "right"], &x, |x| {
+        Ok(if *x > 0 { Either::Left(*x) } else { Either::Right(0) })
+    })
+}
+
+#[test]
+fn merge_fork_outputs() {
+    let (left, right) = fork_public("f");
+    assert!(merge(&left, &right).is_ok());
+    // Either orientation works.
+    let (left, right) = fork_public("f");
+    assert!(merge(&right, &left).is_ok());
+}
+
+#[test]
+fn merge_downstream_of_fork_outputs() {
+    let (left, right) = fork_public("f");
+    let l = compute_scalar_public("l", &left, |x| Ok(*x));
+    let r = compute_scalar_public("r", (&right, &l), |(x, _l)| Ok(*x));
+    // `r` requires both outputs (it can never be computed), but `l` and `r` are still exclusive.
+    assert!(merge(&l, &r).is_ok());
+}
+
+#[test]
+fn merge_through_dependency() {
+    let (left, right) = fork_public("f");
+    let r = compute_scalar_public("r", (), |()| Ok(1u64)).when(&right).unwrap();
+    assert!(merge(&left, &r).is_ok());
+}
+
+#[test]
+fn merge_unrelated_is_rejected() {
+    let a = public_input::<SP, u64>("a");
+    let b = public_input::<SP, u64>("b");
+    let error = merge(&a, &b).unwrap_err();
+    assert!(alloc::format!("{error}").contains("not mutually exclusive"));
+}
+
+#[test]
+fn merge_same_side_is_rejected() {
+    let (left, _right) = fork_public("f");
+    let l1 = compute_scalar_public("l1", &left, |x| Ok(*x));
+    let l2 = compute_scalar_public("l2", &left, |x| Ok(*x));
+    assert!(merge(&l1, &l2).is_err());
+}
+
+#[test]
+fn merge_after_merge_is_rejected() {
+    // `after` depends on the left output only through a merge, so it can be computed when the right output is created.
+    let (left, right) = fork_public("f");
+    let merged = merge(&left, &right).unwrap();
+    let after = compute_scalar_public("after", &merged, |_| Ok(1u64));
+    let other = compute_scalar_public("other", &right, |x| Ok(*x));
+    assert!(merge(&after, &other).is_err());
+}
+
+#[test]
+fn merge_nested_forks() {
+    let (left, right) = fork_public("f");
+    let (rl, rr) = compute_fork_public(["g", "g-left", "g-right"], &right, |x| Ok(Either::<u64, u64>::Left(*x)));
+    // The inner fork separates its outputs, the outer fork separates its left output from both inner ones.
+    assert!(merge(&rl, &rr).is_ok());
+    assert!(merge(&left, &rl).is_ok());
+    let inner = merge(&rl, &rr).unwrap();
+    let outer = merge(&left, &inner);
+    assert!(outer.is_ok());
+}
+
+#[test]
+fn merge_sent_nodes() {
+    let all_parties = BTreeSet::new();
+    let (left, right) = fork_public("f");
+    let (l_out, _l_in) = broadcast_message::<SP, u64>("l");
+    let (r_out, _r_in) = broadcast_message::<SP, u64>("r");
+    let l_sent = l_out.send(&left, &all_parties);
+    let r_sent = r_out.send(&right, &all_parties);
+    assert!(merge_sent(&l_sent, &r_sent).is_ok());
 }

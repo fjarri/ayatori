@@ -22,9 +22,9 @@ use core::{
 use derive_where::derive_where;
 
 use crate::{
-    classes::{AtLeast, Class, Node},
+    classes::{Class, Node, WeakensTo},
     entities::{
-        Erasable, MaybeAttributableError, NonAdversarialError, RuntimeError, SenderError, SessionParameters,
+        Either, Erasable, MaybeAttributableError, NonAdversarialError, RuntimeError, SenderError, SessionParameters,
         ThirdPartyError, UnattributableFailure, Value,
     },
     nodes::{Mapping, NodeRef, Rng, RngSource, Scalar},
@@ -93,6 +93,25 @@ where
     F: 'static + Send + Sync + for<'a> Fn(A::Refs<'a>) -> Result<R, E>,
 {
     Arc::new(move |values: &[Value], context: &CallContext<SP>| function(A::extract(values, context)?).map(Value::new))
+}
+
+/// Erases a fork function; the resulting value is `Either<Value, Value>`.
+pub(crate) fn erase_fork_fn<SP, A, L, R, E, F>(function: F) -> ErasedScalarFn<SP, E>
+where
+    SP: SessionParameters,
+    A: ExtractArgs<SP>,
+    L: Erasable,
+    R: Erasable,
+    E: From<RuntimeError>,
+    F: 'static + Send + Sync + for<'a> Fn(A::Refs<'a>) -> Result<Either<L, R>, E>,
+{
+    Arc::new(move |values: &[Value], context: &CallContext<SP>| {
+        let result = match function(A::extract(values, context)?)? {
+            Either::Left(value) => Either::<Value, Value>::Left(Value::new(value)),
+            Either::Right(value) => Either::Right(Value::new(value)),
+        };
+        Ok(Value::new(result))
+    })
 }
 
 pub(crate) fn erase_mapping_fn<SP, A, R, E, F>(function: F) -> ErasedMappingFn<SP, E>
@@ -272,7 +291,7 @@ where
     K: FnKind,
     T: Erasable,
     C: Class,
-    C1: AtLeast<C>,
+    C1: WeakensTo<C>,
 {
     type Extract = ByRef<T>;
 }
@@ -288,7 +307,7 @@ where
     SP: SessionParameters,
     K: FnKind,
     C: Class,
-    C1: AtLeast<C>,
+    C1: WeakensTo<C>,
 {
     type Extract = FreshRng;
 }
@@ -304,7 +323,7 @@ where
     SP: SessionParameters,
     T: Erasable,
     C: Class,
-    C1: AtLeast<C>,
+    C1: WeakensTo<C>,
 {
     type Extract = ByRef<T>;
 }

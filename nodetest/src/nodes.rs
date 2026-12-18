@@ -25,10 +25,12 @@ impl<SP: SessionParameters> NodeRef<SP> {
             kind.has_valid_args(),
             "Node `{name}` ({kind:?}) was created with arguments of unexpected shapes"
         );
+        let guard = kind.guard();
         Self(Arc::new(InnerNode {
             name,
             kind,
             dependencies: Vec::new(),
+            guard,
         }))
     }
 
@@ -60,6 +62,7 @@ impl<SP: SessionParameters> NodeRef<SP> {
             "Node `{}` cannot be a dependency",
             dependency.node().name
         );
+        node.guard.extend(dependency.node().guard.iter().copied());
         node.dependencies.push(dependency);
         Ok(Self(Arc::new(node)))
     }
@@ -72,6 +75,44 @@ pub(crate) struct InnerNode<SP: SessionParameters> {
     pub(crate) kind: NodeKind<SP>,
     /// Scalar and `sent` nodes.
     pub(crate) dependencies: Vec<NodeRef<SP>>,
+    /// The fork outputs that must be created for this node to be computed (see [`Guard`]).
+    pub(crate) guard: Guard,
+}
+
+/// One of the two outputs of a fork.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Side {
+    Left,
+    Right,
+}
+
+impl Side {
+    pub(crate) fn opposite(self) -> Self {
+        match self {
+            Self::Left => Self::Right,
+            Self::Right => Self::Left,
+        }
+    }
+}
+
+/// The set of fork outputs `(fork node ID, side)` that a node is guaranteed to need:
+/// if the node is computed, all of these outputs were created.
+///
+/// - a fork output adds itself to the guard of the fork;
+/// - a `merge` needs only one of its arguments, so it gets the intersection of their guards;
+/// - any other node needs all of its arguments and dependencies, so it gets the union of their guards.
+///
+/// Two nodes are mutually exclusive if one's guard contains `(F, Left)` and the other's contains `(F, Right)`
+/// for some fork `F`: since a fork creates only one of its outputs, at most one of the nodes can be computed.
+pub(crate) type Guard = BTreeSet<(usize, Side)>;
+
+/// Returns `true` if `a` and `b` can never both be computed.
+pub(crate) fn mutually_exclusive<SP: SessionParameters>(a: &NodeRef<SP>, b: &NodeRef<SP>) -> bool {
+    let b_guard = &b.node().guard;
+    a.node()
+        .guard
+        .iter()
+        .any(|(fork, side)| b_guard.contains(&(*fork, side.opposite())))
 }
 
 /// The shape of a node's value, as in the formalism (`s`, `m`, `fwd`, `sent`).
@@ -127,6 +168,17 @@ pub(crate) enum NodeKind<SP: SessionParameters> {
         function: MappingFunction<SP>,
         args: Vec<NodeRef<SP>>,
     },
+    /// The function part of `left | right = fork(s...)`; its value is `Either<Value, Value>`.
+    ///
+    /// Not exposed to the user: only referenced by its two [`NodeKind::ForkOutput`] nodes.
+    Fork {
+        function: ScalarFunction<SP>,
+        args: Vec<NodeRef<SP>>,
+    },
+    /// One of the outputs of a fork; only created if the fork's function returned this side.
+    ForkOutput { fork: NodeRef<SP>, side: Side },
+    /// `merge(s, s) -> s` or `merge(sent, sent) -> sent`.
+    Merge { left: NodeRef<SP>, right: NodeRef<SP> },
     /// `collect(m, Q) -> s`
     Collect {
         arg: NodeRef<SP>,
@@ -171,9 +223,14 @@ pub(crate) enum NodeKind<SP: SessionParameters> {
 impl<SP: SessionParameters> NodeKind<SP> {
     pub(crate) fn shape(&self) -> Shape {
         match self {
-            Self::PublicInput | Self::SecretInput | Self::Rng | Self::ComputeScalar { .. } | Self::Collect { .. } => {
-                Shape::Scalar
-            }
+            Self::PublicInput
+            | Self::SecretInput
+            | Self::Rng
+            | Self::ComputeScalar { .. }
+            | Self::Fork { .. }
+            | Self::ForkOutput { .. }
+            | Self::Collect { .. } => Shape::Scalar,
+            Self::Merge { left, .. } => left.node().kind.shape(),
             Self::ComputeMapping { .. }
             | Self::ReceiveBroadcast { .. }
             | Self::ReceiveDirect { .. }
@@ -198,13 +255,41 @@ impl<SP: SessionParameters> NodeKind<SP> {
             | Self::ReceiveDirect { .. }
             | Self::ReceiveForwardable { .. }
             | Self::ReceiveForwarded { .. } => true,
-            Self::ComputeScalar { args, .. } => args.iter().all(|arg| shape(arg) == Shape::Scalar),
+            Self::ComputeScalar { args, .. } | Self::Fork { args, .. } => {
+                args.iter().all(|arg| shape(arg) == Shape::Scalar)
+            }
+            Self::ForkOutput { fork, .. } => matches!(fork.node().kind, Self::Fork { .. }),
+            Self::Merge { left, right } => {
+                shape(left) == shape(right)
+                    && matches!(shape(left), Shape::Scalar | Shape::Sent)
+                    && !is_rng(left)
+                    && !is_rng(right)
+                    && !matches!(left.node().kind, Self::Fork { .. })
+                    && !matches!(right.node().kind, Self::Fork { .. })
+            }
             Self::ComputeMapping { args, .. } => args
                 .iter()
                 .all(|arg| matches!(shape(arg), Shape::Scalar | Shape::Mapping)),
             Self::Collect { arg, .. } | Self::SendDirect { arg, .. } => shape(arg) == Shape::Mapping,
             Self::SendBroadcast { arg, .. } => shape(arg) == Shape::Scalar && !is_rng(arg),
             Self::UnpackForwardable { arg } | Self::SendForwarded { arg, .. } => shape(arg) == Shape::Forwardable,
+        }
+    }
+
+    /// The guard of a node of this kind without dependencies (see [`Guard`]).
+    fn guard(&self) -> Guard {
+        match self {
+            Self::ForkOutput { fork, side } => {
+                let mut guard = fork.node().guard.clone();
+                guard.insert((fork.id(), *side));
+                guard
+            }
+            Self::Merge { left, right } => left.node().guard.intersection(&right.node().guard).copied().collect(),
+            _ => self
+                .args()
+                .into_iter()
+                .flat_map(|arg| arg.node().guard.iter().copied())
+                .collect(),
         }
     }
 
@@ -218,7 +303,11 @@ impl<SP: SessionParameters> NodeKind<SP> {
             | Self::ReceiveDirect { .. }
             | Self::ReceiveForwardable { .. }
             | Self::ReceiveForwarded { .. } => Vec::new(),
-            Self::ComputeScalar { args, .. } | Self::ComputeMapping { args, .. } => args.iter().collect(),
+            Self::ComputeScalar { args, .. } | Self::ComputeMapping { args, .. } | Self::Fork { args, .. } => {
+                args.iter().collect()
+            }
+            Self::ForkOutput { fork, .. } => vec![fork],
+            Self::Merge { left, right } => vec![left, right],
             Self::Collect { arg, .. }
             | Self::SendBroadcast { arg, .. }
             | Self::SendDirect { arg, .. }
