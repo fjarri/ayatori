@@ -244,21 +244,6 @@ pub struct Node<C: Class, N> {
     class: PhantomData<C>,
 }
 
-/// A public node.
-pub type Public<N> = Node<Pub, N>;
-
-/// A provable node.
-pub type Provable<N> = Node<Prov, N>;
-
-/// An opaque node: provable, but not reproducible.
-pub type Opaque<N> = Node<Opq, N>;
-
-/// An attributable node.
-pub type Attributable<N> = Node<Att, N>;
-
-/// An unattributable node.
-pub type Unattributable<N> = Node<Unatt, N>;
-
 impl<C: Class, N> Node<C, N> {
     pub(crate) fn new(node: N) -> Self {
         Self {
@@ -268,28 +253,15 @@ impl<C: Class, N> Node<C, N> {
     }
 
     /// Casts to a weaker (or the same) class.
-    pub fn cast<T: Class>(self) -> Node<T, N>
+    pub fn weaken_to<T: Class>(self) -> Node<T, N>
     where
         C: WeakensTo<T>,
     {
         Node::new(self.node)
     }
-
-    /// Casts to [`Att`].
-    pub fn into_attributable(self) -> Attributable<N>
-    where
-        C: WeakensTo<Att>,
-    {
-        self.cast()
-    }
-
-    /// Casts to [`Unatt`].
-    pub fn into_unattributable(self) -> Unattributable<N> {
-        Node::new(self.node)
-    }
 }
 
-/// A node type that can be used as a dependency: a scalar or a `sent` node.
+/// A node type that can be used as a dependency.
 pub trait DependencyNode<SP: SessionParameters>: sealed::DependencyNode<SP> {}
 
 impl<SP: SessionParameters, T> sealed::DependencyNode<SP> for Scalar<SP, T> {
@@ -308,7 +280,7 @@ impl<SP: SessionParameters> sealed::DependencyNode<SP> for Sent<SP> {
 
 impl<SP: SessionParameters> DependencyNode<SP> for Sent<SP> {}
 
-/// A node type that can have dependencies: a scalar, a mapping, or a `sent` node.
+/// A node type that can have dependencies.
 pub trait Dependent: sealed::Dependent<Self::Params> {
     /// The session parameters of the node.
     type Params: SessionParameters;

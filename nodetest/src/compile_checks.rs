@@ -49,7 +49,7 @@
 //! use nodetest::*;
 //!
 //! fn graph<SP: SessionParameters>() {
-//!     let x = public_input::<SP, u64>("x").into_unattributable();
+//!     let x = public_input::<SP, u64>("x").weaken_to::<Unatt>();
 //!     let _ = compute_scalar_public("i", &x, |x| Ok(*x));
 //! }
 //! ```
@@ -61,7 +61,7 @@
 //! use nodetest::*;
 //!
 //! fn graph<SP: SessionParameters>() {
-//!     let x = public_input::<SP, u64>("x").into_attributable();
+//!     let x = public_input::<SP, u64>("x").weaken_to::<Att>();
 //!     let _ = compute_scalar_public("i", &x, |x| Ok(*x));
 //! }
 //! ```
@@ -86,7 +86,7 @@
 //! use nodetest::*;
 //!
 //! fn graph<SP: SessionParameters>() {
-//!     let x = public_input::<SP, u64>("x").into_unattributable();
+//!     let x = public_input::<SP, u64>("x").weaken_to::<Unatt>();
 //!     let _ = x.cast::<Pub>();
 //! }
 //! ```

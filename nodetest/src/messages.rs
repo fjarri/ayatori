@@ -16,7 +16,7 @@ use derive_where::derive_where;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    classes::{Fail, Node, Provable},
+    classes::{Fail, Node, Prov},
     constructors::Collection,
     entities::{Erasable, PartyGroup, SessionParameters},
     nodes::{Forwardable, Label, Mapping, NodeKind, Scalar, Sent},
@@ -86,7 +86,7 @@ impl<SP: SessionParameters, T: MessageValue> BroadcastMessageIn<SP, T> {
     ///
     /// The set of expected senders is determined by the sinks downstream.
     #[must_use]
-    pub fn receive(self) -> Provable<Mapping<SP, T>> {
+    pub fn receive(self) -> Node<Prov, Mapping<SP, T>> {
         Node::new(Mapping::new(
             format!("received|{}", self.label),
             NodeKind::ReceiveBroadcast { label: self.label },
@@ -155,7 +155,7 @@ impl<SP: SessionParameters, T: MessageValue> DirectMessageIn<SP, T> {
     ///
     /// The set of expected senders is determined by the sinks downstream.
     #[must_use]
-    pub fn receive(self) -> Provable<Mapping<SP, T>> {
+    pub fn receive(self) -> Node<Prov, Mapping<SP, T>> {
         Node::new(Mapping::new(
             format!("received|{}", self.label),
             NodeKind::ReceiveDirect { label: self.label },
@@ -167,7 +167,7 @@ impl<SP: SessionParameters, T: MessageValue> DirectMessageIn<SP, T> {
     ///
     /// The values can be accessed with [`Node::unpack`].
     #[must_use]
-    pub fn receive_forwardable(self) -> Provable<Forwardable<SP, T>> {
+    pub fn receive_forwardable(self) -> Node<Prov, Forwardable<SP, T>> {
         Node::new(Forwardable::new(self.label))
     }
 }
@@ -176,13 +176,13 @@ impl<SP: SessionParameters, T: MessageValue> DirectMessageIn<SP, T> {
 // Forwarding
 // ---------------------------------------------------------------------------------------------------------------------
 
-impl<SP: SessionParameters, T: MessageValue> Provable<Forwardable<SP, T>> {
+impl<SP: SessionParameters, T: MessageValue> Node<Prov, Forwardable<SP, T>> {
     /// `unpack-forwardable(fwd) -> m`: the received values, same as what [`DirectMessageIn::receive`]
     /// would have returned.
     ///
     /// Can be called several times, returning the same node.
     #[must_use]
-    pub fn unpack(&self) -> Provable<Mapping<SP, T>> {
+    pub fn unpack(&self) -> Node<Prov, Mapping<SP, T>> {
         Node::new(Mapping::from_node(self.node.unpacked.clone()))
     }
 }
@@ -217,10 +217,10 @@ impl<SP: SessionParameters, T: MessageValue> ForwardedMessageOut<SP, T> {
     #[must_use]
     pub fn send(
         self,
-        forwardable: &Provable<Forwardable<SP, T>>,
+        forwardable: &Node<Prov, Forwardable<SP, T>>,
         senders: &BTreeSet<SP::Verifier>,
         destinations: &BTreeSet<SP::Verifier>,
-    ) -> Provable<Sent<SP>> {
+    ) -> Node<Prov, Sent<SP>> {
         Node::new(Sent::new(
             format!("sent-bc|{}", self.label),
             NodeKind::SendForwarded {
@@ -252,7 +252,7 @@ impl<SP: SessionParameters, T: MessageValue> ForwardedMessageIn<SP, T> {
         original_label: &str,
         senders: &BTreeSet<SP::Verifier>,
         forwarders: &impl PartyGroup<SP::Verifier>,
-    ) -> Provable<Mapping<SP, Collection<SP, T>>> {
+    ) -> Node<Prov, Mapping<SP, Collection<SP, T>>> {
         Node::new(Mapping::new(
             format!("received-forward|{}", self.label),
             NodeKind::ReceiveForwarded {

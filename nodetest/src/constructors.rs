@@ -44,10 +44,7 @@
 use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
 
 use crate::{
-    classes::{
-        Att, Attributable, Class, Collected, Node, Opaque, Opq, Prov, Provable, Pub, Public, Unatt, Unattributable,
-        Weakest,
-    },
+    classes::{Att, Class, Collected, Node, Opq, Prov, Pub, Unatt, Weakest},
     entities::{
         Either, Erasable, MaybeAttributableError, NonAdversarialError, PartyGroup, RuntimeError, SenderError,
         SessionParameters, ThirdPartyError, UnattributableFailure,
@@ -67,7 +64,7 @@ type Refs<'a, SP, A> = <A as ExtractArgs<SP>>::Refs<'a>;
 
 /// A `public-data` leaf: a public input of the protocol.
 #[must_use]
-pub fn public_input<SP: SessionParameters, T: Erasable>(name: &str) -> Public<Scalar<SP, T>> {
+pub fn public_input<SP: SessionParameters, T: Erasable>(name: &str) -> Node<Pub, Scalar<SP, T>> {
     Node::new(Scalar::new(name, NodeKind::PublicInput))
 }
 
@@ -75,7 +72,7 @@ pub fn public_input<SP: SessionParameters, T: Erasable>(name: &str) -> Public<Sc
 ///
 /// A stand-in for the secret inputs that will be passed to `build()`.
 #[must_use]
-pub fn secret_input<SP: SessionParameters, T: Erasable>(name: &str) -> Opaque<Scalar<SP, T>> {
+pub fn secret_input<SP: SessionParameters, T: Erasable>(name: &str) -> Node<Opq, Scalar<SP, T>> {
     Node::new(Scalar::new(name, NodeKind::SecretInput))
 }
 
@@ -84,7 +81,7 @@ pub fn secret_input<SP: SessionParameters, T: Erasable>(name: &str) -> Opaque<Sc
 /// A stand-in for the RNG node that will be passed to `build()`.
 /// It is secret data, so it has the class [`Opq`] (`opq`, opaque).
 #[must_use]
-pub fn secret_rng<SP: SessionParameters>() -> Opaque<Rng<SP>> {
+pub fn secret_rng<SP: SessionParameters>() -> Node<Opq, Rng<SP>> {
     Node::new(Rng::new("rng"))
 }
 
@@ -104,7 +101,7 @@ fn compute_scalar<SP: SessionParameters, R>(
 ///
 /// A function of public data alone cannot fail because of another party's behaviour,
 /// so any failure here is a runtime error (or a spurious one).
-pub fn compute_scalar_public<SP, A, R, F>(name: &str, args: A, function: F) -> Public<Scalar<SP, R>>
+pub fn compute_scalar_public<SP, A, R, F>(name: &str, args: A, function: F) -> Node<Pub, Scalar<SP, R>>
 where
     SP: SessionParameters,
     A: FnArgs<SP, ScalarFn, Pub>,
@@ -116,7 +113,7 @@ where
 }
 
 /// `sf-inf(s...) -> s` with `Provable` (or stronger) arguments.
-pub fn compute_scalar_provable<SP, A, R, F>(name: &str, args: A, function: F) -> Provable<Scalar<SP, R>>
+pub fn compute_scalar_provable<SP, A, R, F>(name: &str, args: A, function: F) -> Node<Prov, Scalar<SP, R>>
 where
     SP: SessionParameters,
     A: FnArgs<SP, ScalarFn, Prov>,
@@ -128,7 +125,7 @@ where
 }
 
 /// `sf-inf(s...) -> s` with `Opaque` (or stronger) arguments, e.g. using the RNG or other secret data.
-pub fn compute_scalar_opaque<SP, A, R, F>(name: &str, args: A, function: F) -> Opaque<Scalar<SP, R>>
+pub fn compute_scalar_opaque<SP, A, R, F>(name: &str, args: A, function: F) -> Node<Opq, Scalar<SP, R>>
 where
     SP: SessionParameters,
     A: FnArgs<SP, ScalarFn, Opq>,
@@ -140,7 +137,7 @@ where
 }
 
 /// `sf-a(s...) -> s` (or `sf-inf`) with `Attributable` (or stronger) arguments.
-pub fn compute_scalar_attributable<SP, A, R, F>(name: &str, args: A, function: F) -> Attributable<Scalar<SP, R>>
+pub fn compute_scalar_attributable<SP, A, R, F>(name: &str, args: A, function: F) -> Node<Att, Scalar<SP, R>>
 where
     SP: SessionParameters,
     A: FnArgs<SP, ScalarFn, Att>,
@@ -155,7 +152,7 @@ where
 }
 
 /// Any scalar function with arguments of any class.
-pub fn compute_scalar_unattributable<SP, A, R, F>(name: &str, args: A, function: F) -> Unattributable<Scalar<SP, R>>
+pub fn compute_scalar_unattributable<SP, A, R, F>(name: &str, args: A, function: F) -> Node<Unatt, Scalar<SP, R>>
 where
     SP: SessionParameters,
     A: FnArgs<SP, ScalarFn, Unatt>,
@@ -331,7 +328,7 @@ fn compute_mapping<SP: SessionParameters, R>(
 /// `mf(s..., m...) -> m` with `Public` arguments ("public in, public out").
 ///
 /// The function is called for every required entry ID, which it receives as the first argument.
-pub fn compute_mapping_public<SP, A, R, F>(name: &str, args: A, function: F) -> Public<Mapping<SP, R>>
+pub fn compute_mapping_public<SP, A, R, F>(name: &str, args: A, function: F) -> Node<Pub, Mapping<SP, R>>
 where
     SP: SessionParameters,
     A: FnArgs<SP, MappingFn, Pub>,
@@ -346,7 +343,7 @@ where
 ///
 /// This is where provability is created: if the entry `id` fails, the blame is on `id`,
 /// and since all the arguments are reproducible, a verifier can re-run the function on `id`'s messages.
-pub fn compute_mapping_provable<SP, A, R, F>(name: &str, args: A, function: F) -> Provable<Mapping<SP, R>>
+pub fn compute_mapping_provable<SP, A, R, F>(name: &str, args: A, function: F) -> Node<Prov, Mapping<SP, R>>
 where
     SP: SessionParameters,
     A: FnArgs<SP, MappingFn, Prov>,
@@ -361,7 +358,7 @@ where
 }
 
 /// `mf-inf(s..., m...) -> m` with `Opaque` (or stronger) arguments, e.g. using the RNG or other secret data.
-pub fn compute_mapping_opaque<SP, A, R, F>(name: &str, args: A, function: F) -> Opaque<Mapping<SP, R>>
+pub fn compute_mapping_opaque<SP, A, R, F>(name: &str, args: A, function: F) -> Node<Opq, Mapping<SP, R>>
 where
     SP: SessionParameters,
     A: FnArgs<SP, MappingFn, Opq>,
@@ -373,7 +370,7 @@ where
 }
 
 /// `mf-a(s..., m...) -> m` (or `mf-inf`) with `Attributable` (or stronger) arguments.
-pub fn compute_mapping_attributable<SP, A, R, F>(name: &str, args: A, function: F) -> Attributable<Mapping<SP, R>>
+pub fn compute_mapping_attributable<SP, A, R, F>(name: &str, args: A, function: F) -> Node<Att, Mapping<SP, R>>
 where
     SP: SessionParameters,
     A: FnArgs<SP, MappingFn, Att>,
@@ -388,7 +385,7 @@ where
 }
 
 /// Any mapping function with arguments of any class.
-pub fn compute_mapping_unattributable<SP, A, R, F>(name: &str, args: A, function: F) -> Unattributable<Mapping<SP, R>>
+pub fn compute_mapping_unattributable<SP, A, R, F>(name: &str, args: A, function: F) -> Node<Unatt, Mapping<SP, R>>
 where
     SP: SessionParameters,
     A: FnArgs<SP, MappingFn, Unatt>,

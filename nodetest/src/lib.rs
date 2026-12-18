@@ -23,8 +23,8 @@ mod sealed;
 mod tests;
 
 pub use classes::{
-    Att, Attributable, Class, Collected, DependencyNode, Dependent, Fail, Node, Opaque, Opq, Prov, Provable, Pub,
-    Public, Unatt, Unattributable, WeakensTo, Weakest, WithDependency,
+    Att, Class, Collected, DependencyNode, Dependent, Fail, Node, Opq, Prov, Pub, Unatt, WeakensTo, Weakest,
+    WithDependency,
 };
 pub use constructors::{
     Collection, Forked, Merged, collect, collect_into, compute_fork_attributable, compute_fork_opaque,
