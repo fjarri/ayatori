@@ -53,7 +53,7 @@ use crate::{
         ExtractArgs, FnArgs, MappingFn, MappingFunction, ScalarFn, ScalarFunction, erase_fork_fn, erase_mapping_fn,
         erase_scalar_fn,
     },
-    nodes::{Mapping, Node, NodeKind, NodeRef, Rng, Scalar, Sent, Side, mutually_exclusive},
+    nodes::{Fork, Mapping, Node, NodeKind, NodeRef, Rng, Scalar, Sent, mutually_exclusive},
 };
 
 type Refs<'a, SP, A> = <A as ExtractArgs<SP>>::Refs<'a>;
@@ -167,38 +167,20 @@ where
 // Forks and merges
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// The two outputs of a fork, both of class `C`.
-pub type Forked<C, SP, L, R> = (Node<C, Scalar<SP, L>>, Node<C, Scalar<SP, R>>);
-
 fn compute_fork<SP: SessionParameters, C: Class, L, R>(
     names: [&str; 3],
     args: Vec<NodeRef<SP>>,
     function: ScalarFunction<SP>,
-) -> Forked<C, SP, L, R> {
-    let [name, left_name, right_name] = names;
-    let fork = NodeRef::new(name, NodeKind::Fork { function, args });
-    let left = Scalar::new(
-        left_name,
-        NodeKind::ForkOutput {
-            fork: fork.clone(),
-            side: Side::Left,
-        },
-    );
-    let right = Scalar::new(
-        right_name,
-        NodeKind::ForkOutput {
-            fork,
-            side: Side::Right,
-        },
-    );
-    (Node::new(left), Node::new(right))
+) -> Node<C, Fork<SP, L, R>> {
+    Node::new(Fork::new(names, function, args))
 }
 
 /// `left | right = fork(s...)` with `Public` arguments ("public in, public out").
 ///
 /// `names` are the names of the fork itself, its left output, and its right output.
-/// Only the output corresponding to the returned [`Either`] variant is created.
-pub fn compute_fork_public<SP, A, L, R, F>(names: [&str; 3], args: A, function: F) -> Forked<Pub, SP, L, R>
+/// The outputs are obtained with [`Node::outputs`] (after adding dependencies to the fork, if needed);
+/// only the output corresponding to the returned [`Either`] variant is created.
+pub fn compute_fork_public<SP, A, L, R, F>(names: [&str; 3], args: A, function: F) -> Node<Pub, Fork<SP, L, R>>
 where
     SP: SessionParameters,
     A: FnArgs<SP, ScalarFn, Pub>,
@@ -211,7 +193,7 @@ where
 }
 
 /// `fork-inf(s...)` with `Provable` (or stronger) arguments.
-pub fn compute_fork_provable<SP, A, L, R, F>(names: [&str; 3], args: A, function: F) -> Forked<Prov, SP, L, R>
+pub fn compute_fork_provable<SP, A, L, R, F>(names: [&str; 3], args: A, function: F) -> Node<Prov, Fork<SP, L, R>>
 where
     SP: SessionParameters,
     A: FnArgs<SP, ScalarFn, Prov>,
@@ -224,7 +206,7 @@ where
 }
 
 /// `fork-inf(s...)` with `Opaque` (or stronger) arguments.
-pub fn compute_fork_opaque<SP, A, L, R, F>(names: [&str; 3], args: A, function: F) -> Forked<Opq, SP, L, R>
+pub fn compute_fork_opaque<SP, A, L, R, F>(names: [&str; 3], args: A, function: F) -> Node<Opq, Fork<SP, L, R>>
 where
     SP: SessionParameters,
     A: FnArgs<SP, ScalarFn, Opq>,
@@ -237,7 +219,7 @@ where
 }
 
 /// `fork-a(s...)` (or `fork-inf`) with `Attributable` (or stronger) arguments.
-pub fn compute_fork_attributable<SP, A, L, R, F>(names: [&str; 3], args: A, function: F) -> Forked<Att, SP, L, R>
+pub fn compute_fork_attributable<SP, A, L, R, F>(names: [&str; 3], args: A, function: F) -> Node<Att, Fork<SP, L, R>>
 where
     SP: SessionParameters,
     A: FnArgs<SP, ScalarFn, Att>,
@@ -253,7 +235,11 @@ where
 }
 
 /// Any fork function with arguments of any class.
-pub fn compute_fork_unattributable<SP, A, L, R, F>(names: [&str; 3], args: A, function: F) -> Forked<Unatt, SP, L, R>
+pub fn compute_fork_unattributable<SP, A, L, R, F>(
+    names: [&str; 3],
+    args: A,
+    function: F,
+) -> Node<Unatt, Fork<SP, L, R>>
 where
     SP: SessionParameters,
     A: FnArgs<SP, ScalarFn, Unatt>,

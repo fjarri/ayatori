@@ -91,6 +91,25 @@ impl<SP: SessionParameters> Dependent for Sent<SP> {
     type Params = SP;
 }
 
+impl<SP: SessionParameters, L, R> sealed::Dependent<SP> for Fork<SP, L, R> {
+    fn with_dependency(self, dependency: NodeRef<SP>) -> Result<Self, RuntimeError> {
+        let Self {
+            node,
+            output_names,
+            phantom,
+        } = self;
+        node.with_dependency(dependency).map(|node| Self {
+            node,
+            output_names,
+            phantom,
+        })
+    }
+}
+
+impl<SP: SessionParameters, L, R> Dependent for Fork<SP, L, R> {
+    type Params = SP;
+}
+
 impl<C: Class, N: Dependent> Node<C, N> {
     /// Adds a dependency: the node will not be computed until `dependency` is available.
     ///
@@ -269,7 +288,8 @@ pub(crate) enum NodeKind<SP: SessionParameters> {
     },
     /// The function part of `left | right = fork(s...)`; its value is `Either<Value, Value>`.
     ///
-    /// Not exposed to the user: only referenced by its two [`NodeKind::ForkOutput`] nodes.
+    /// Exposed to the user as [`Fork`], which can only get dependencies and be split into its two
+    /// [`NodeKind::ForkOutput`] nodes.
     Fork {
         function: ScalarFunction<SP>,
         args: Vec<NodeRef<SP>>,
@@ -538,5 +558,56 @@ impl<SP: SessionParameters> Sent<SP> {
         Self {
             node: NodeRef::new(name, kind),
         }
+    }
+}
+
+/// The two outputs of a fork, both of class `C`.
+pub type ForkOutputs<C, SP, L, R> = (Node<C, Scalar<SP, L>>, Node<C, Scalar<SP, R>>);
+
+/// A fork (`left | right = fork(s...)`) whose outputs have not been taken yet.
+///
+/// Dependencies added to it with [`Node::when`] delay the fork function itself.
+/// Its outputs are obtained with [`Node::outputs`].
+#[derive_where(Debug)]
+pub struct Fork<SP: SessionParameters, L, R> {
+    pub(crate) node: NodeRef<SP>,
+    output_names: [String; 2],
+    phantom: PhantomData<fn() -> (L, R)>,
+}
+
+impl<SP: SessionParameters, L, R> Fork<SP, L, R> {
+    pub(crate) fn new(names: [&str; 3], function: ScalarFunction<SP>, args: Vec<NodeRef<SP>>) -> Self {
+        let [name, left_name, right_name] = names;
+        Self {
+            node: NodeRef::new(name, NodeKind::Fork { function, args }),
+            output_names: [left_name.into(), right_name.into()],
+            phantom: PhantomData,
+        }
+    }
+}
+
+impl<C: Class, SP: SessionParameters, L, R> Node<C, Fork<SP, L, R>> {
+    /// Returns the two outputs of the fork; only one of them will be created.
+    ///
+    /// Takes `self`, so dependencies of the fork must be added before this.
+    #[must_use]
+    pub fn outputs(self) -> ForkOutputs<C, SP, L, R> {
+        let Fork { node, output_names, .. } = self.node;
+        let [left_name, right_name] = output_names;
+        let left = Scalar::new(
+            left_name,
+            NodeKind::ForkOutput {
+                fork: node.clone(),
+                side: Side::Left,
+            },
+        );
+        let right = Scalar::new(
+            right_name,
+            NodeKind::ForkOutput {
+                fork: node,
+                side: Side::Right,
+            },
+        );
+        (Node::new(left), Node::new(right))
     }
 }

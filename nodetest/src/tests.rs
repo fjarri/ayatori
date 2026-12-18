@@ -9,7 +9,7 @@ use ayatori::{
 use rand_chacha::ChaCha8Rng;
 
 use crate::{
-    Either, broadcast_message, collect, collect_into, compute_fork_public, compute_mapping_public,
+    Either, ForkOutputs, Pub, broadcast_message, collect, collect_into, compute_fork_public, compute_mapping_public,
     compute_scalar_public, direct_message, merge, merge_sent, public_input,
 };
 
@@ -96,11 +96,12 @@ fn wrong_argument_shape_is_caught() {
     );
 }
 
-fn fork_public(name: &str) -> crate::Forked<crate::Pub, SP, u64, u64> {
+fn fork_public(name: &str) -> ForkOutputs<Pub, SP, u64, u64> {
     let x = public_input::<SP, u64>(name);
     compute_fork_public([name, "left", "right"], &x, |x| {
         Ok(if *x > 0 { Either::Left(*x) } else { Either::Right(0) })
     })
+    .outputs()
 }
 
 #[test]
@@ -157,7 +158,8 @@ fn merge_after_merge_is_rejected() {
 #[test]
 fn merge_nested_forks() {
     let (left, right) = fork_public("f");
-    let (rl, rr) = compute_fork_public(["g", "g-left", "g-right"], &right, |x| Ok(Either::<u64, u64>::Left(*x)));
+    let (rl, rr) =
+        compute_fork_public(["g", "g-left", "g-right"], &right, |x| Ok(Either::<u64, u64>::Left(*x))).outputs();
     // The inner fork separates its outputs, the outer fork separates its left output from both inner ones.
     assert!(merge(&rl, &rr).is_ok());
     assert!(merge(&left, &rl).is_ok());
@@ -175,4 +177,18 @@ fn merge_sent_nodes() {
     let l_sent = l_out.send(&left, &all_parties);
     let r_sent = r_out.send(&right, &all_parties);
     assert!(merge_sent(&l_sent, &r_sent).is_ok());
+}
+
+#[test]
+fn fork_dependency_guards_both_outputs() {
+    // A fork that depends on the left output of another fork: both its outputs are exclusive
+    // with the other fork's right output.
+    let (left, right) = fork_public("f");
+    let x = public_input::<SP, u64>("x");
+    let (gl, gr) = compute_fork_public(["g", "g-left", "g-right"], &x, |x| Ok(Either::<u64, u64>::Left(*x)))
+        .when(&left)
+        .unwrap()
+        .outputs();
+    assert!(merge(&gl, &right).is_ok());
+    assert!(merge(&gr, &right).is_ok());
 }

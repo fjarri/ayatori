@@ -129,6 +129,7 @@ There are two shapes of user-defined functions:
   The user-defined part returns either `Left(value)` or `Right(value)`, and only the corresponding node is created, never both.
   Only the nodes that depend on created values are ever computed, so a fork lets the protocol take one of two paths depending on the data. It is paired with the built-in `merge` below.
   (If something should happen on both paths, it can be written as an ordinary node next to the fork.)
+  Like any other node, a fork can have [dependencies](#dependencies), which delay the call of its function (and therefore both outputs).
 
 <!-- TODO: add a description of `mf-a` functions with secret reveal. They act the same as regular `mf-a`, just need an associated function to be used during evidence checking. -->
 
@@ -157,9 +158,26 @@ Like a mapping function, it does not name the senders it expects; that is inferr
 - `merge(sent, sent) -> sent`: the same for `sent` nodes; the result is available as soon as the send on either path has happened (there is no value, so no `Either`).
   Mixing a scalar and a `sent` node in one `merge` is not allowed.
 
-  The two arguments of a `merge` must be **mutually exclusive**: there must be a fork `F` such that the left argument depends on `F`'s left output and the right argument depends on `F`'s right output (directly or transitively, through arguments or dependencies).
+  The two arguments of a `merge` must be **mutually exclusive**: there must be a fork `F` such that one argument *requires* `F`'s left output and the other requires `F`'s right output.
   Since a fork creates only one of its outputs, at most one of the arguments can ever be computed, so there is nothing to wait for, and the result is determined by the data alone.
   This condition is checked when the graph is built. (Forks can be nested, and the condition only requires *some* fork to separate the two arguments.)
+
+  A node *requires* a fork output if it cannot be computed unless that output is created:
+
+  - a fork output requires itself, and everything its fork requires;
+  - a `merge` requires only what *both* of its arguments require, since it is computed when either of them is;
+  - any other node requires everything that any of its arguments and dependencies require, since it needs all of them.
+
+  Note that merely depending on a fork output (directly or transitively) is not enough: a dependency path may go through a `merge`.
+  For example, in
+  ```ignore
+  l | r = fork(...)
+  m     = merge(l, r)
+  a     = sf(m)
+  b     = sf(r)
+  ```
+  `a` depends on `l` and `b` depends on `r`, but when the fork takes the right path both `a` and `b` are computed, so `merge(a, b)` is not allowed.
+  By the rules above, `a` requires nothing (`m` requires only what both `l` and `r` require), so it is rejected.
 
 The main use of fork and merge is the graph analogue of *error rounds*.
 Some failures cannot be attributed immediately: for example, a combined value turns out to be
