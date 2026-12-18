@@ -6,7 +6,7 @@
 //! use ayatori::protocol_author_api::{RuntimeError, SessionParameters};
 //! use nodetest::*;
 //!
-//! fn pv_dep<SP: SessionParameters>(x: &Public<Scalar<SP, u64>>) -> Provable<Scalar<SP, u64>> {
+//! fn pv_dep<SP: SessionParameters>(x: &Node<Pub, Scalar<SP, u64>>) -> Node<Prov, Scalar<SP, u64>> {
 //!     compute_scalar_provable("pv_dep", x, |x| Ok(*x))
 //! }
 //!
@@ -17,27 +17,27 @@
 //!     let u = compute_scalar_unattributable("u", (&x, &a), |(x, a)| Ok(*x + *a));
 //!     let _ = compute_scalar_unattributable("v", (&i, &a, &u), |(i, a, u)| Ok(*i + *a + *u));
 //!     let p = compute_scalar_public("p", (), |()| Ok(1u64));
-//!     let _: Attributable<_> = p.when(&a)?;
+//!     let _: Node<Att, _> = p.when(&a)?;
 //!     let q = compute_scalar_attributable("q", (), |()| Ok(1u64));
-//!     let _: Unattributable<_> = q.when(&u)?;
-//!     let _: Unattributable<_> = i.cast::<Unatt>();
+//!     let _: Node<Unatt, _> = q.when(&u)?;
+//!     let _: Node<Unatt, _> = i.weaken_to::<Unatt>();
 //!
 //!     // The RNG: every call gets a fresh `SP::Rng` by value.
 //!     let rng = secret_rng::<SP>();
-//!     let s: Opaque<_> = compute_scalar_opaque("s", (&rng, &x), |(rng, x): (SP::Rng, &u64)| {
+//!     let s: Node<Opq, _> = compute_scalar_opaque("s", (&rng, &x), |(rng, x): (SP::Rng, &u64)| {
 //!         drop(rng);
 //!         Ok(*x)
 //!     });
-//!     let _: Attributable<_> = compute_scalar_attributable("sa", (&s, &rng), |(s, _rng)| Ok(*s));
-//!     let _: Provable<_> = compute_scalar_provable("pv", &x, |x| Ok(*x));
+//!     let _: Node<Att, _> = compute_scalar_attributable("sa", (&s, &rng), |(s, _rng)| Ok(*s));
+//!     let _: Node<Prov, _> = compute_scalar_provable("pv", &x, |x| Ok(*x));
 //!
 //!     // An opaque dependency only contributes its failures: fail(opq) = prov.
 //!     let pd = compute_scalar_provable("pd", (), |()| Ok(1u64));
-//!     let _: Provable<_> = pd.when(&s)?;
+//!     let _: Node<Prov, _> = pd.when(&s)?;
 //!     let pubd = compute_scalar_public("pubd", (), |()| Ok(1u64));
-//!     let _: Provable<_> = pubd.when(&s)?;
+//!     let _: Node<Prov, _> = pubd.when(&s)?;
 //!     let sd = compute_scalar_opaque("sd", (), |()| Ok(1u64));
-//!     let _: Opaque<_> = sd.when(&pv_dep(&x))?;
+//!     let _: Node<Opq, _> = sd.when(&pv_dep(&x))?;
 //!     Ok(())
 //! }
 //! ```
@@ -87,7 +87,7 @@
 //!
 //! fn graph<SP: SessionParameters>() {
 //!     let x = public_input::<SP, u64>("x").weaken_to::<Unatt>();
-//!     let _ = x.cast::<Pub>();
+//!     let _ = x.weaken_to::<Pub>();
 //! }
 //! ```
 //!
@@ -100,7 +100,7 @@
 //! fn graph<SP: SessionParameters>() {
 //!     let x = public_input::<SP, u64>("x");
 //!     let u = compute_scalar_unattributable("u", &x, |x| Ok(*x));
-//!     let _: Public<_> = x.when(&u).unwrap();
+//!     let _: Node<Pub, _> = x.when(&u).unwrap();
 //! }
 //! ```
 //!
@@ -124,7 +124,7 @@
 //!
 //! fn graph<SP: SessionParameters>() {
 //!     let x = public_input::<SP, u64>("x");
-//!     let _: Public<Scalar<SP, u32>> = compute_scalar_public("i", &x, |x| Ok(*x));
+//!     let _: Node<Pub, Scalar<SP, u32>> = compute_scalar_public("i", &x, |x| Ok(*x));
 //! }
 //! ```
 //!
@@ -152,9 +152,9 @@
 //! use ayatori::protocol_author_api::SessionParameters;
 //! use nodetest::*;
 //!
-//! struct Laundered<SP: SessionParameters>(Unattributable<Scalar<SP, u64>>);
+//! struct Laundered<SP: SessionParameters>(Node<Unatt, Scalar<SP, u64>>);
 //!
-//! impl<SP: SessionParameters> ScalarArg<SP, Pub> for Laundered<SP> {
+//! impl<SP: SessionParameters> FnArg<SP, ScalarFn, Pub> for Laundered<SP> {
 //!     type Extract = ByRef<u64>;
 //! }
 //! ```
@@ -233,19 +233,19 @@
 //!
 //! fn rng_protocol<SP: SessionParameters>(
 //!     all_parties: &BTreeSet<SP::Verifier>,
-//! ) -> Result<Opaque<Scalar<SP, u64>>, RuntimeError> {
+//! ) -> Result<Node<Opq, Scalar<SP, u64>>, RuntimeError> {
 //!     let modulus = public_input::<SP, u64>("modulus");
 //!     let rng = secret_rng::<SP>();
 //!     let (x_out, x_in) = broadcast_message::<SP, u64>("x");
 //!
-//!     let my_x: Opaque<_> = compute_scalar_opaque("my_x", (&rng, &modulus), |(_rng, m): (SP::Rng, &u64)| Ok(*m - 1));
-//!     let sent_x: Provable<_> = x_out.send(&my_x, all_parties);
-//!     let x: Provable<_> = x_in.receive();
-//!     let x_valid: Provable<_> = compute_mapping_provable("x_valid", (&modulus, &x), |_id, (m, x)| {
+//!     let my_x: Node<Opq, _> = compute_scalar_opaque("my_x", (&rng, &modulus), |(_rng, m): (SP::Rng, &u64)| Ok(*m - 1));
+//!     let sent_x: Node<Prov, _> = x_out.send(&my_x, all_parties);
+//!     let x: Node<Prov, _> = x_in.receive();
+//!     let x_valid: Node<Prov, _> = compute_mapping_provable("x_valid", (&modulus, &x), |_id, (m, x)| {
 //!         if x < m { Ok(*x) } else { Err(SenderError::new("out of range").into()) }
 //!     });
-//!     let xs: Opaque<_> = collect(&x_valid, &ThresholdGroup::new(all_parties));
-//!     let result: Opaque<_> = compute_scalar_opaque("result", (&modulus, &xs), |(m, xs)| {
+//!     let xs: Node<Opq, _> = collect(&x_valid, &ThresholdGroup::new(all_parties));
+//!     let result: Node<Opq, _> = compute_scalar_opaque("result", (&modulus, &xs), |(m, xs)| {
 //!         Ok(xs.values().fold(0, |acc, x| (acc + x) % m))
 //!     });
 //!     result.when(&sent_x)
@@ -258,47 +258,47 @@
 //!     let group = ThresholdGroup::new(all_parties);
 //!
 //!     // Mapping functions take scalars (including the RNG) and mappings in any order, and receive the entry ID.
-//!     let shares: Opaque<Mapping<SP, u64>> =
+//!     let shares: Node<Opq, Mapping<SP, u64>> =
 //!         compute_mapping_opaque("shares", (&key, &rng), |_id, (k, _rng): (&u64, SP::Rng)| Ok(*k));
-//!     let public_m: Public<_> = compute_mapping_public("public_m", &modulus, |_id, m| Ok(*m));
+//!     let public_m: Node<Pub, _> = compute_mapping_public("public_m", &modulus, |_id, m| Ok(*m));
 //!
 //!     // Direct messages; sending an opaque mapping gives a provable `sent` (fail(opq) = prov).
 //!     let (s_out, s_in) = direct_message::<SP, u64>("shares");
-//!     let sent_shares: Provable<Sent<SP>> = s_out.send(&shares, all_parties);
-//!     let received: Provable<_> = s_in.receive();
+//!     let sent_shares: Node<Prov, Sent<SP>> = s_out.send(&shares, all_parties);
+//!     let received: Node<Prov, _> = s_in.receive();
 //!
 //!     // mf-a with an opaque argument is only attributable; mf-u is unattributable.
-//!     let checked: Attributable<_> = compute_mapping_attributable("checked", (&key, &received), |_id, (k, r)| {
+//!     let checked: Node<Att, _> = compute_mapping_attributable("checked", (&key, &received), |_id, (k, r)| {
 //!         if r == k { Ok(*r) } else { Err(SenderError::new("mismatch").into()) }
 //!     });
-//!     let _: Unattributable<_> = compute_mapping_unattributable("u", &checked, |_id, c| Ok(*c));
+//!     let _: Node<Unatt, _> = compute_mapping_unattributable("u", &checked, |_id, c| Ok(*c));
 //!
 //!     // Collect keeps the class, except `prov` becomes `opq`.
-//!     let _: Public<_> = collect(&public_m, &group);
-//!     let _: Attributable<_> = collect(&checked, &group);
-//!     let _: Opaque<_> = collect_into("again", &received, &group);
+//!     let _: Node<Pub, _> = collect(&public_m, &group);
+//!     let _: Node<Att, _> = collect(&checked, &group);
+//!     let _: Node<Opq, _> = collect_into("again", &received, &group);
 //!
 //!     // Sending an attributable value gives an attributable `sent`.
 //!     let (c_out, _c_in) = broadcast_message::<SP, u64>("c");
 //!     let c = compute_scalar_attributable("c", (), |()| Ok(1u64));
-//!     let sent_c: Attributable<Sent<SP>> = c_out.send(&c, all_parties);
+//!     let sent_c: Node<Att, Sent<SP>> = c_out.send(&c, all_parties);
 //!
 //!     // `sent` nodes as dependencies, and dependencies of mappings and `sent` nodes.
-//!     let d: Provable<_> = compute_scalar_provable("d", (), |()| Ok(1u64)).when(&sent_shares)?;
-//!     let _: Attributable<_> = compute_mapping_provable("m", &d, |_id, d| Ok(*d)).when(&sent_c)?;
+//!     let d: Node<Prov, _> = compute_scalar_provable("d", (), |()| Ok(1u64)).when(&sent_shares)?;
+//!     let _: Node<Att, _> = compute_mapping_provable("m", &d, |_id, d| Ok(*d)).when(&sent_c)?;
 //!     let (e_out, _e_in) = broadcast_message::<SP, u64>("e");
-//!     let _: Attributable<Sent<SP>> = e_out.send(&d, all_parties).when(&sent_c)?;
+//!     let _: Node<Att, Sent<SP>> = e_out.send(&d, all_parties).when(&sent_c)?;
 //!
 //!     // Forwarding.
 //!     let (f_out, f_in) = direct_message::<SP, u64>("f");
 //!     let _ = f_out.send(&shares, all_parties);
-//!     let fwd: Provable<Forwardable<SP, u64>> = f_in.receive_forwardable();
-//!     let unpacked: Provable<Mapping<SP, u64>> = fwd.unpack();
-//!     let _: Opaque<_> = collect(&unpacked, &group);
+//!     let fwd: Node<Prov, Forwardable<SP, u64>> = f_in.receive_forwardable();
+//!     let unpacked: Node<Prov, Mapping<SP, u64>> = fwd.unpack();
+//!     let _: Node<Opq, _> = collect(&unpacked, &group);
 //!     let (fw_out, fw_in) = forwarded_message::<SP, u64>("f-echo");
-//!     let _: Provable<Sent<SP>> = fw_out.send(&fwd, all_parties, all_parties);
-//!     let echoes: Provable<Mapping<SP, Collection<SP, u64>>> = fw_in.receive("f", all_parties, &group);
-//!     let _: Provable<_> = compute_mapping_provable("echo_check", &echoes, |_id, e| Ok(e.len()));
+//!     let _: Node<Prov, Sent<SP>> = fw_out.send(&fwd, all_parties, all_parties);
+//!     let echoes: Node<Prov, Mapping<SP, Collection<SP, u64>>> = fw_in.receive("f", all_parties, &group);
+//!     let _: Node<Prov, _> = compute_mapping_provable("echo_check", &echoes, |_id, e| Ok(e.len()));
 //!     Ok(())
 //! }
 //! ```
@@ -343,7 +343,7 @@
 //! fn graph<SP: SessionParameters>(all_parties: &BTreeSet<SP::Verifier>) {
 //!     let (_out, x_in) = broadcast_message::<SP, u64>("x");
 //!     let x = x_in.receive();
-//!     let _: Provable<_> = collect(&x, &ThresholdGroup::new(all_parties));
+//!     let _: Node<Prov, _> = collect(&x, &ThresholdGroup::new(all_parties));
 //! }
 //! ```
 //!
@@ -418,7 +418,7 @@
 //! fn graph<SP: SessionParameters>(all_parties: &BTreeSet<SP::Verifier>) {
 //!     let s = compute_scalar_opaque("s", (), |()| Ok(1u64));
 //!     let (out, _in) = broadcast_message::<SP, u64>("x");
-//!     let _: Opaque<Sent<SP>> = out.send(&s, all_parties);
+//!     let _: Node<Opq, Sent<SP>> = out.send(&s, all_parties);
 //! }
 //! ```
 //!
@@ -496,42 +496,48 @@
 //!
 //! fn error_round<SP: SessionParameters>(
 //!     all_parties: &BTreeSet<SP::Verifier>,
-//! ) -> Result<Opaque<Scalar<SP, Either<u64, u64>>>, RuntimeError> {
+//! ) -> Result<Node<Opq, Scalar<SP, Either<u64, u64>>>, RuntimeError> {
 //!     let modulus = public_input::<SP, u64>("modulus");
 //!     let secret = secret_input::<SP, u64>("secret");
 //!     let group = ThresholdGroup::new(all_parties);
 //!     let (_x_out, x_in) = broadcast_message::<SP, u64>("x");
 //!     let (proof_out, proof_in) = broadcast_message::<SP, u64>("proof");
 //!
-//!     let x: Provable<_> = x_in.receive();
-//!     let xs: Opaque<_> = collect(&x, &group);
-//!     let (ok, bad): (Opaque<_>, Opaque<_>) = compute_fork_opaque(["check", "ok", "bad"], &xs, |xs| {
+//!     let x: Node<Prov, _> = x_in.receive();
+//!     let xs: Node<Opq, _> = collect(&x, &group);
+//!     let (ok, bad): (Node<Opq, _>, Node<Opq, _>) = compute_fork_opaque(["check", "ok", "bad"], &xs, |xs| {
 //!         let sum = xs.values().sum::<u64>();
 //!         Ok(if sum != 0 { Either::Left(sum) } else { Either::Right(()) })
-//!     });
-//!     let proof: Opaque<_> = compute_scalar_opaque("proof", &secret, |s| Ok(*s)).when(&bad)?;
-//!     let sent_proof: Provable<_> = proof_out.send(&proof, all_parties);
-//!     let proofs: Provable<_> = proof_in.receive();
-//!     let verified: Provable<_> =
+//!     })
+//!     .outputs();
+//!     let proof: Node<Opq, _> = compute_scalar_opaque("proof", &secret, |s| Ok(*s)).when(&bad)?;
+//!     let sent_proof: Node<Prov, _> = proof_out.send(&proof, all_parties);
+//!     let proofs: Node<Prov, _> = proof_in.receive();
+//!     let verified: Node<Prov, _> =
 //!         compute_mapping_provable("verified", (&modulus, &x, &proofs), |_id, (m, x, p)| {
 //!             if (x + p) % m == 0 { Ok(()) } else { Err(SenderError::new("invalid proof").into()) }
 //!         })
 //!         .when(&bad)?;
-//!     let all_ok: Opaque<_> = collect(&verified, &group);
-//!     let resolved: Opaque<_> = compute_scalar_opaque("resolved", &all_ok, |_| Ok(0u64)).when(&sent_proof)?;
+//!     let all_ok: Node<Opq, _> = collect(&verified, &group);
+//!     let resolved: Node<Opq, _> = compute_scalar_opaque("resolved", &all_ok, |_| Ok(0u64)).when(&sent_proof)?;
 //!     merge(&ok, &resolved)
 //! }
 //!
 //! fn classes<SP: SessionParameters>() -> Result<(), RuntimeError> {
 //!     let x = public_input::<SP, u64>("x");
-//!     let (l, r): (Attributable<_>, Attributable<_>) =
-//!         compute_fork_attributable(["f", "l", "r"], &x, |x| Ok(Either::<u64, u64>::Left(*x)));
-//!     let r2: Unattributable<_> = compute_scalar_unattributable("r2", &r, |r| Ok(*r));
-//!     let _: Unattributable<Scalar<SP, Either<u64, u64>>> = merge(&l, &r2)?;
-//!     let (pl, pr): (Public<_>, Public<_>) =
-//!         compute_fork_public(["g", "gl", "gr"], &x, |x| Ok(Either::<u64, u64>::Right(*x)));
-//!     let pr2: Provable<_> = compute_scalar_provable("pr2", &pr, |r| Ok(*r));
-//!     let _: Provable<_> = merge(&pl, &pr2)?;
+//!     let (l, r): (Node<Att, _>, Node<Att, _>) =
+//!         compute_fork_attributable(["f", "l", "r"], &x, |x| Ok(Either::<u64, u64>::Left(*x))).outputs();
+//!     let r2: Node<Unatt, _> = compute_scalar_unattributable("r2", &r, |r| Ok(*r));
+//!     let _: Node<Unatt, Scalar<SP, Either<u64, u64>>> = merge(&l, &r2)?;
+//!     let (pl, pr): (Node<Pub, _>, Node<Pub, _>) =
+//!         compute_fork_public(["g", "gl", "gr"], &x, |x| Ok(Either::<u64, u64>::Right(*x))).outputs();
+//!     let pr2: Node<Prov, _> = compute_scalar_provable("pr2", &pr, |r| Ok(*r));
+//!     let _: Node<Prov, _> = merge(&pl, &pr2)?;
+//!
+//!     // Dependencies of the fork function itself apply to both outputs.
+//!     let d = compute_scalar_attributable("d", (), |()| Ok(1u64));
+//!     let (dl, dr): (Node<Att, _>, Node<Att, _>) =
+//!         compute_fork_public(["h", "hl", "hr"], &x, |x| Ok(Either::<u64, u64>::Left(*x))).when(&d)?.outputs();
 //!     Ok(())
 //! }
 //! ```
@@ -546,9 +552,9 @@
 //!
 //! fn graph<SP: SessionParameters>() -> Result<(), RuntimeError> {
 //!     let x = public_input::<SP, u64>("x");
-//!     let (l, r) = compute_fork_public(["f", "l", "r"], &x, |x| Ok(Either::<u64, u64>::Left(*x)));
+//!     let (l, r) = compute_fork_public(["f", "l", "r"], &x, |x| Ok(Either::<u64, u64>::Left(*x))).outputs();
 //!     let r2 = compute_scalar_provable("r2", &r, |r| Ok(*r));
-//!     let _: Public<_> = merge(&l, &r2)?;
+//!     let _: Node<Pub, _> = merge(&l, &r2)?;
 //!     Ok(())
 //! }
 //! ```
@@ -563,7 +569,7 @@
 //!
 //! fn graph<SP: SessionParameters>(all_parties: &BTreeSet<SP::Verifier>) -> Result<(), RuntimeError> {
 //!     let x = public_input::<SP, u64>("x");
-//!     let (l, r) = compute_fork_public(["f", "l", "r"], &x, |x| Ok(Either::<u64, u64>::Left(*x)));
+//!     let (l, r) = compute_fork_public(["f", "l", "r"], &x, |x| Ok(Either::<u64, u64>::Left(*x))).outputs();
 //!     let (out, _in) = broadcast_message::<SP, u64>("m");
 //!     let sent = out.send(&r, all_parties);
 //!     let _ = merge(&l, &sent)?;
