@@ -232,6 +232,7 @@ dependencies = [
  "ayatori",
  "derive-where",
  "rand_chacha",
+ "serde",
 ]
 
 [[package]]

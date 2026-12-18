@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 ayatori = { path = "../ayatori" }
 derive-where = { version = "1.5", default-features = false }
+serde = { version = "1", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 ayatori = { path = "../ayatori", features = ["dev"] }

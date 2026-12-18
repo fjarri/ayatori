@@ -8,8 +8,10 @@
 //! in this crate, and all the class traits are sealed, so the class of a node cannot be forged.
 //!
 //! The classes are ordered `Pub > Prov > Opq > Att > Unatt`. [`AtLeast`] encodes this order
-//! (it is used for casts and to accept arguments of stronger classes), and [`WithDependency`] gives
-//! the class of a node after adding a dependency.
+//! (it is used for casts and to accept arguments of stronger classes). The other class traits
+//! encode the propagation rules that do not depend on the kind of a user function:
+//! [`WithDependency`] gives the class of a node after adding a dependency,
+//! [`Fail`] the failure part of a class (used for `sent` nodes), and [`Collected`] the class of a `collect` result.
 
 use core::marker::PhantomData;
 
@@ -17,7 +19,7 @@ use derive_where::derive_where;
 
 use crate::{
     entities::{RuntimeError, SessionParameters},
-    nodes::{Scalar, ScalarRef},
+    nodes::{Mapping, NodeRef, Scalar, Sent},
     sealed,
 };
 
@@ -135,6 +137,54 @@ impl_with_dependency!(Unatt, Opq => Unatt);
 impl_with_dependency!(Unatt, Att => Unatt);
 impl_with_dependency!(Unatt, Unatt => Unatt);
 
+/// The failure part of a class: the class with reproducibility forgotten.
+///
+/// `fail(opq) = prov`, and `fail(c) = c` for other classes.
+/// This is the class of a `sent` node, whose value (or rather, its absence) is always reproducible.
+pub trait Fail: Class + sealed::Fail {
+    /// The resulting class.
+    type Output: Class;
+}
+
+macro_rules! impl_fail {
+    ($class:ident => $output:ident) => {
+        impl sealed::Fail for $class {}
+        impl Fail for $class {
+            type Output = $output;
+        }
+    };
+}
+
+impl_fail!(Pub => Pub);
+impl_fail!(Prov => Prov);
+impl_fail!(Opq => Prov);
+impl_fail!(Att => Att);
+impl_fail!(Unatt => Unatt);
+
+/// The class of the result of `collect`, given the class of the collected mapping.
+///
+/// `collect` does not fail, but its value depends on messages from several parties,
+/// so it is not reproducible: `prov` becomes `opq`, and the other classes stay as they are.
+pub trait Collected: Class + sealed::Collected {
+    /// The resulting class.
+    type Output: Class;
+}
+
+macro_rules! impl_collected {
+    ($class:ident => $output:ident) => {
+        impl sealed::Collected for $class {}
+        impl Collected for $class {
+            type Output = $output;
+        }
+    };
+}
+
+impl_collected!(Pub => Pub);
+impl_collected!(Prov => Opq);
+impl_collected!(Opq => Opq);
+impl_collected!(Att => Att);
+impl_collected!(Unatt => Unatt);
+
 /// A node `N` of class `C`.
 #[derive_where(Debug; N)]
 pub struct Node<C: Class, N> {
@@ -187,32 +237,75 @@ impl<C: Class, N> Node<C, N> {
     }
 }
 
-/// A node type that can be used as a dependency (only scalars for now; `sent` will be added later).
+/// A node type that can be used as a dependency: a scalar or a `sent` node.
 pub trait DependencyNode<SP: SessionParameters>: sealed::DependencyNode<SP> {}
 
 impl<SP: SessionParameters, T> sealed::DependencyNode<SP> for Scalar<SP, T> {
-    fn dependency_ref(&self) -> ScalarRef<SP> {
+    fn dependency_ref(&self) -> NodeRef<SP> {
         self.node.clone()
     }
 }
 
 impl<SP: SessionParameters, T> DependencyNode<SP> for Scalar<SP, T> {}
 
-impl<C: Class, SP: SessionParameters, T> Node<C, Scalar<SP, T>> {
+impl<SP: SessionParameters> sealed::DependencyNode<SP> for Sent<SP> {
+    fn dependency_ref(&self) -> NodeRef<SP> {
+        self.node.clone()
+    }
+}
+
+impl<SP: SessionParameters> DependencyNode<SP> for Sent<SP> {}
+
+/// A node type that can have dependencies: a scalar, a mapping, or a `sent` node.
+pub trait Dependent: sealed::Dependent<Self::Params> {
+    /// The session parameters of the node.
+    type Params: SessionParameters;
+}
+
+impl<SP: SessionParameters, T> sealed::Dependent<SP> for Scalar<SP, T> {
+    fn with_dependency(self, dependency: NodeRef<SP>) -> Result<Self, RuntimeError> {
+        self.node.with_dependency(dependency).map(Self::from_node)
+    }
+}
+
+impl<SP: SessionParameters, T> Dependent for Scalar<SP, T> {
+    type Params = SP;
+}
+
+impl<SP: SessionParameters, T> sealed::Dependent<SP> for Mapping<SP, T> {
+    fn with_dependency(self, dependency: NodeRef<SP>) -> Result<Self, RuntimeError> {
+        self.node.with_dependency(dependency).map(Self::from_node)
+    }
+}
+
+impl<SP: SessionParameters, T> Dependent for Mapping<SP, T> {
+    type Params = SP;
+}
+
+impl<SP: SessionParameters> sealed::Dependent<SP> for Sent<SP> {
+    fn with_dependency(self, dependency: NodeRef<SP>) -> Result<Self, RuntimeError> {
+        self.node.with_dependency(dependency).map(|node| Self { node })
+    }
+}
+
+impl<SP: SessionParameters> Dependent for Sent<SP> {
+    type Params = SP;
+}
+
+impl<C: Class, N: Dependent> Node<C, N> {
     /// Adds a dependency: the node will not be computed until `dependency` is available.
     ///
-    /// The result has the weaker of the two classes.
+    /// The resulting class is given by [`WithDependency`].
     ///
     /// Fails if the node is already used by other nodes (as an argument or a dependency):
     /// dependencies must be added before that, to avoid having several different nodes with the same output slot.
-    pub fn when<D, M>(self, dependency: &Node<D, M>) -> Result<Node<C::Output, Scalar<SP, T>>, RuntimeError>
+    pub fn when<D, M>(self, dependency: &Node<D, M>) -> Result<Node<C::Output, N>, RuntimeError>
     where
         D: Class,
-        M: DependencyNode<SP>,
+        M: DependencyNode<N::Params>,
         C: WithDependency<D>,
     {
-        self.node
-            .with_dependency(sealed::DependencyNode::dependency_ref(&dependency.node))
+        sealed::Dependent::with_dependency(self.node, sealed::DependencyNode::dependency_ref(&dependency.node))
             .map(Node::new)
     }
 }

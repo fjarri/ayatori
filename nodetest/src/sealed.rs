@@ -7,7 +7,10 @@
 
 use alloc::vec::Vec;
 
-use crate::{entities::SessionParameters, nodes::ScalarRef};
+use crate::{
+    entities::{RuntimeError, SessionParameters},
+    nodes::NodeRef,
+};
 
 pub trait Class {}
 
@@ -15,14 +18,24 @@ pub trait AtLeast<T> {}
 
 pub trait WithDependency<O> {}
 
-pub trait ScalarArg<SP: SessionParameters> {
-    fn node(&self) -> ScalarRef<SP>;
+pub trait Fail {}
+
+pub trait Collected {}
+
+pub trait FnKind {}
+
+pub trait FnArg<SP: SessionParameters> {
+    fn node(&self) -> NodeRef<SP>;
 }
 
-pub trait ScalarArgs<SP: SessionParameters> {
-    fn nodes(self) -> Vec<ScalarRef<SP>>;
+pub trait FnArgs<SP: SessionParameters> {
+    fn nodes(self) -> Vec<NodeRef<SP>>;
 }
 
 pub trait DependencyNode<SP: SessionParameters> {
-    fn dependency_ref(&self) -> ScalarRef<SP>;
+    fn dependency_ref(&self) -> NodeRef<SP>;
+}
+
+pub trait Dependent<SP: SessionParameters>: Sized {
+    fn with_dependency(self, dependency: NodeRef<SP>) -> Result<Self, RuntimeError>;
 }

@@ -1,7 +1,9 @@
 //! Builder API: functions that create nodes.
 //!
-//! The scalar computation constructors are named after the class of the node they return
-//! (following the propagation rules for `sf` in the formalism):
+//! The computation constructors are named after the class of the node they return
+//! (following the propagation rules for `sf` and `mf` in the formalism).
+//!
+//! Scalar functions (`sf`):
 //!
 //! | constructor                       | arguments   | function error                              | result  |
 //! |-----------------------------------|-------------|---------------------------------------------|---------|
@@ -11,35 +13,65 @@
 //! | [`compute_scalar_attributable`]   | `Att` (*)   | `MaybeAttributableError<ThirdPartyError>`   | `Att`   |
 //! | [`compute_scalar_unattributable`] | any (*)     | `UnattributableFailure`                     | `Unatt` |
 //!
+//! Mapping functions (`mf`), which also receive the ID of the entry being computed:
+//!
+//! | constructor                        | arguments   | function error                              | result  |
+//! |------------------------------------|-------------|---------------------------------------------|---------|
+//! | [`compute_mapping_public`]         | `Pub`       | `NonAdversarialError` (runtime/spurious)    | `Pub`   |
+//! | [`compute_mapping_provable`]       | `Prov` (*)  | `MaybeAttributableError<SenderError>`       | `Prov`  |
+//! | [`compute_mapping_opaque`]         | `Opq` (*)   | `NonAdversarialError` (runtime/spurious)    | `Opq`   |
+//! | [`compute_mapping_attributable`]   | `Att` (*)   | `MaybeAttributableError<SenderError>`       | `Att`   |
+//! | [`compute_mapping_unattributable`] | any (*)     | `UnattributableFailure`                     | `Unatt` |
+//!
 //! (*) or stronger, implicitly cast.
 //!
 //! There are no fallible provable scalar functions: as the formalism says, a fallible `sf` is never provable
 //! (provability is only created by `mf-a`), so `compute_scalar_provable` and `compute_scalar_opaque`
-//! take infallible functions only.
+//! take infallible functions only. For mappings, `mf-a` with reproducible arguments (`prov` or stronger)
+//! is provable, so `compute_mapping_provable` takes attributable functions; with an `opq` argument
+//! an `mf-a` is only attributable, so `compute_mapping_opaque` takes infallible functions only.
 //!
-//! The "public in, public out" rule is covered by [`compute_scalar_public`]: any function of public arguments
+//! The "public in, public out" rule is covered by `compute_*_public`: any function of public arguments
 //! goes there, and its failures are reported as runtime errors.
 //!
-//! An infallible function of `Attributable` arguments is created with `compute_scalar_attributable`
+//! An infallible function of `Attributable` arguments is created with `compute_*_attributable`
 //! (it just never returns an attributable error), and an attributable function of `Unattributable` arguments
-//! with `compute_scalar_unattributable`, since its failures can no longer be blamed on anyone.
+//! with `compute_*_unattributable`, since its failures can no longer be blamed on anyone.
+
+use alloc::{collections::BTreeMap, format, vec::Vec};
 
 use crate::{
-    classes::{Att, Attributable, Node, Opaque, Opq, Prov, Provable, Pub, Public, Unatt, Unattributable},
-    entities::{
-        Erasable, MaybeAttributableError, NonAdversarialError, SessionParameters, ThirdPartyError,
-        UnattributableFailure,
+    classes::{
+        Att, Attributable, Class, Collected, Node, Opaque, Opq, Prov, Provable, Pub, Public, Unatt, Unattributable,
     },
-    functions::{ExtractArgs, ScalarArgs, ScalarFunction, erase_scalar_fn},
-    nodes::{Rng, Scalar, ScalarKind},
+    entities::{
+        Erasable, MaybeAttributableError, NonAdversarialError, PartyGroup, SenderError, SessionParameters,
+        ThirdPartyError, UnattributableFailure,
+    },
+    functions::{
+        ExtractArgs, FnArgs, MappingFn, MappingFunction, ScalarFn, ScalarFunction, erase_mapping_fn, erase_scalar_fn,
+    },
+    nodes::{Mapping, NodeKind, NodeRef, Rng, Scalar},
 };
 
-type Refs<'a, A> = <A as ExtractArgs>::Refs<'a>;
+type Refs<'a, SP, A> = <A as ExtractArgs<SP>>::Refs<'a>;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Leaves
+// ---------------------------------------------------------------------------------------------------------------------
 
 /// A `public-data` leaf: a public input of the protocol.
 #[must_use]
 pub fn public_input<SP: SessionParameters, T: Erasable>(name: &str) -> Public<Scalar<SP, T>> {
-    Node::new(Scalar::new(ScalarKind::PublicInput { name: name.into() }))
+    Node::new(Scalar::new(name, NodeKind::PublicInput))
+}
+
+/// A `secret-data` leaf: a secret input of the protocol (e.g. a key share).
+///
+/// A stand-in for the secret inputs that will be passed to `build()`.
+#[must_use]
+pub fn secret_input<SP: SessionParameters, T: Erasable>(name: &str) -> Opaque<Scalar<SP, T>> {
+    Node::new(Scalar::new(name, NodeKind::SecretInput))
 }
 
 /// The session's RNG.
@@ -51,16 +83,16 @@ pub fn secret_rng<SP: SessionParameters>() -> Opaque<Rng<SP>> {
     Node::new(Rng::new("rng"))
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Scalar functions
+// ---------------------------------------------------------------------------------------------------------------------
+
 fn compute_scalar<SP: SessionParameters, R>(
     name: &str,
-    args: alloc::vec::Vec<crate::nodes::ScalarRef<SP>>,
+    args: Vec<NodeRef<SP>>,
     function: ScalarFunction<SP>,
 ) -> Scalar<SP, R> {
-    Scalar::new(ScalarKind::Compute {
-        name: name.into(),
-        function,
-        args,
-    })
+    Scalar::new(name, NodeKind::ComputeScalar { function, args })
 }
 
 /// `sf(s...) -> s` with `Public` arguments ("public in, public out").
@@ -70,11 +102,11 @@ fn compute_scalar<SP: SessionParameters, R>(
 pub fn compute_scalar_public<SP, A, R, F>(name: &str, args: A, function: F) -> Public<Scalar<SP, R>>
 where
     SP: SessionParameters,
-    A: ScalarArgs<SP, Pub>,
+    A: FnArgs<SP, ScalarFn, Pub>,
     R: Erasable,
-    F: 'static + Send + Sync + for<'a> Fn(Refs<'a, A::Types>) -> Result<R, NonAdversarialError>,
+    F: 'static + Send + Sync + for<'a> Fn(Refs<'a, SP, A::Types>) -> Result<R, NonAdversarialError>,
 {
-    let function = ScalarFunction::Infallible(erase_scalar_fn::<A::Types, _, _, _>(function));
+    let function = ScalarFunction::Infallible(erase_scalar_fn::<SP, A::Types, _, _, _>(function));
     Node::new(compute_scalar(name, args.nodes(), function))
 }
 
@@ -82,11 +114,11 @@ where
 pub fn compute_scalar_provable<SP, A, R, F>(name: &str, args: A, function: F) -> Provable<Scalar<SP, R>>
 where
     SP: SessionParameters,
-    A: ScalarArgs<SP, Prov>,
+    A: FnArgs<SP, ScalarFn, Prov>,
     R: Erasable,
-    F: 'static + Send + Sync + for<'a> Fn(Refs<'a, A::Types>) -> Result<R, NonAdversarialError>,
+    F: 'static + Send + Sync + for<'a> Fn(Refs<'a, SP, A::Types>) -> Result<R, NonAdversarialError>,
 {
-    let function = ScalarFunction::Infallible(erase_scalar_fn::<A::Types, _, _, _>(function));
+    let function = ScalarFunction::Infallible(erase_scalar_fn::<SP, A::Types, _, _, _>(function));
     Node::new(compute_scalar(name, args.nodes(), function))
 }
 
@@ -94,11 +126,11 @@ where
 pub fn compute_scalar_opaque<SP, A, R, F>(name: &str, args: A, function: F) -> Opaque<Scalar<SP, R>>
 where
     SP: SessionParameters,
-    A: ScalarArgs<SP, Opq>,
+    A: FnArgs<SP, ScalarFn, Opq>,
     R: Erasable,
-    F: 'static + Send + Sync + for<'a> Fn(Refs<'a, A::Types>) -> Result<R, NonAdversarialError>,
+    F: 'static + Send + Sync + for<'a> Fn(Refs<'a, SP, A::Types>) -> Result<R, NonAdversarialError>,
 {
-    let function = ScalarFunction::Infallible(erase_scalar_fn::<A::Types, _, _, _>(function));
+    let function = ScalarFunction::Infallible(erase_scalar_fn::<SP, A::Types, _, _, _>(function));
     Node::new(compute_scalar(name, args.nodes(), function))
 }
 
@@ -106,11 +138,14 @@ where
 pub fn compute_scalar_attributable<SP, A, R, F>(name: &str, args: A, function: F) -> Attributable<Scalar<SP, R>>
 where
     SP: SessionParameters,
-    A: ScalarArgs<SP, Att>,
+    A: FnArgs<SP, ScalarFn, Att>,
     R: Erasable,
-    F: 'static + Send + Sync + for<'a> Fn(Refs<'a, A::Types>) -> Result<R, MaybeAttributableError<ThirdPartyError<SP>>>,
+    F: 'static
+        + Send
+        + Sync
+        + for<'a> Fn(Refs<'a, SP, A::Types>) -> Result<R, MaybeAttributableError<ThirdPartyError<SP>>>,
 {
-    let function = ScalarFunction::Attributable(erase_scalar_fn::<A::Types, _, _, _>(function));
+    let function = ScalarFunction::Attributable(erase_scalar_fn::<SP, A::Types, _, _, _>(function));
     Node::new(compute_scalar(name, args.nodes(), function))
 }
 
@@ -118,10 +153,155 @@ where
 pub fn compute_scalar_unattributable<SP, A, R, F>(name: &str, args: A, function: F) -> Unattributable<Scalar<SP, R>>
 where
     SP: SessionParameters,
-    A: ScalarArgs<SP, Unatt>,
+    A: FnArgs<SP, ScalarFn, Unatt>,
     R: Erasable,
-    F: 'static + Send + Sync + for<'a> Fn(Refs<'a, A::Types>) -> Result<R, UnattributableFailure>,
+    F: 'static + Send + Sync + for<'a> Fn(Refs<'a, SP, A::Types>) -> Result<R, UnattributableFailure>,
 {
-    let function = ScalarFunction::Unattributable(erase_scalar_fn::<A::Types, _, _, _>(function));
+    let function = ScalarFunction::Unattributable(erase_scalar_fn::<SP, A::Types, _, _, _>(function));
     Node::new(compute_scalar(name, args.nodes(), function))
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Mapping functions
+// ---------------------------------------------------------------------------------------------------------------------
+
+fn compute_mapping<SP: SessionParameters, R>(
+    name: &str,
+    args: Vec<NodeRef<SP>>,
+    function: MappingFunction<SP>,
+) -> Mapping<SP, R> {
+    Mapping::new(name, NodeKind::ComputeMapping { function, args })
+}
+
+/// `mf(s..., m...) -> m` with `Public` arguments ("public in, public out").
+///
+/// The function is called for every required entry ID, which it receives as the first argument.
+pub fn compute_mapping_public<SP, A, R, F>(name: &str, args: A, function: F) -> Public<Mapping<SP, R>>
+where
+    SP: SessionParameters,
+    A: FnArgs<SP, MappingFn, Pub>,
+    R: Erasable,
+    F: 'static + Send + Sync + for<'a> Fn(&'a SP::Verifier, Refs<'a, SP, A::Types>) -> Result<R, NonAdversarialError>,
+{
+    let function = MappingFunction::Infallible(erase_mapping_fn::<SP, A::Types, _, _, _>(function));
+    Node::new(compute_mapping(name, args.nodes(), function))
+}
+
+/// `mf-a(s..., m...) -> m` (or `mf-inf`) with `Provable` (or stronger) arguments.
+///
+/// This is where provability is created: if the entry `id` fails, the blame is on `id`,
+/// and since all the arguments are reproducible, a verifier can re-run the function on `id`'s messages.
+pub fn compute_mapping_provable<SP, A, R, F>(name: &str, args: A, function: F) -> Provable<Mapping<SP, R>>
+where
+    SP: SessionParameters,
+    A: FnArgs<SP, MappingFn, Prov>,
+    R: Erasable,
+    F: 'static
+        + Send
+        + Sync
+        + for<'a> Fn(&'a SP::Verifier, Refs<'a, SP, A::Types>) -> Result<R, MaybeAttributableError<SenderError>>,
+{
+    let function = MappingFunction::Attributable(erase_mapping_fn::<SP, A::Types, _, _, _>(function));
+    Node::new(compute_mapping(name, args.nodes(), function))
+}
+
+/// `mf-inf(s..., m...) -> m` with `Opaque` (or stronger) arguments, e.g. using the RNG or other secret data.
+pub fn compute_mapping_opaque<SP, A, R, F>(name: &str, args: A, function: F) -> Opaque<Mapping<SP, R>>
+where
+    SP: SessionParameters,
+    A: FnArgs<SP, MappingFn, Opq>,
+    R: Erasable,
+    F: 'static + Send + Sync + for<'a> Fn(&'a SP::Verifier, Refs<'a, SP, A::Types>) -> Result<R, NonAdversarialError>,
+{
+    let function = MappingFunction::Infallible(erase_mapping_fn::<SP, A::Types, _, _, _>(function));
+    Node::new(compute_mapping(name, args.nodes(), function))
+}
+
+/// `mf-a(s..., m...) -> m` (or `mf-inf`) with `Attributable` (or stronger) arguments.
+pub fn compute_mapping_attributable<SP, A, R, F>(name: &str, args: A, function: F) -> Attributable<Mapping<SP, R>>
+where
+    SP: SessionParameters,
+    A: FnArgs<SP, MappingFn, Att>,
+    R: Erasable,
+    F: 'static
+        + Send
+        + Sync
+        + for<'a> Fn(&'a SP::Verifier, Refs<'a, SP, A::Types>) -> Result<R, MaybeAttributableError<SenderError>>,
+{
+    let function = MappingFunction::Attributable(erase_mapping_fn::<SP, A::Types, _, _, _>(function));
+    Node::new(compute_mapping(name, args.nodes(), function))
+}
+
+/// Any mapping function with arguments of any class.
+pub fn compute_mapping_unattributable<SP, A, R, F>(name: &str, args: A, function: F) -> Unattributable<Mapping<SP, R>>
+where
+    SP: SessionParameters,
+    A: FnArgs<SP, MappingFn, Unatt>,
+    R: Erasable,
+    F: 'static + Send + Sync + for<'a> Fn(&'a SP::Verifier, Refs<'a, SP, A::Types>) -> Result<R, UnattributableFailure>,
+{
+    let function = MappingFunction::Unattributable(erase_mapping_fn::<SP, A::Types, _, _, _>(function));
+    Node::new(compute_mapping(name, args.nodes(), function))
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Collecting
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// The value of a collected mapping.
+pub type Collection<SP, T> = BTreeMap<<SP as SessionParameters>::Verifier, T>;
+
+/// `collect(m, Q) -> s`: waits until the IDs present in the mapping form a quorum of `group`,
+/// and returns the map of the collected entries.
+///
+/// The resulting class is given by [`Collected`] (`prov` becomes `opq`).
+pub fn collect<SP, C, T>(
+    values: &Node<C, Mapping<SP, T>>,
+    group: &impl PartyGroup<SP::Verifier>,
+) -> Node<C::Output, Scalar<SP, Collection<SP, T>>>
+where
+    SP: SessionParameters,
+    C: Class + Collected,
+    T: Erasable,
+{
+    let arg = values.node.node.clone();
+    let name = format!("collected|{}", arg.node().name);
+    collect_impl(name, arg, group)
+}
+
+/// Same as [`collect`], but with a disambiguator added to the slot name.
+///
+/// Use instead of [`collect`] when the same mapping needs to be collected more than once
+/// (e.g. with different groups).
+pub fn collect_into<SP, C, T>(
+    disambiguator: &str,
+    values: &Node<C, Mapping<SP, T>>,
+    group: &impl PartyGroup<SP::Verifier>,
+) -> Node<C::Output, Scalar<SP, Collection<SP, T>>>
+where
+    SP: SessionParameters,
+    C: Class + Collected,
+    T: Erasable,
+{
+    let arg = values.node.node.clone();
+    let name = format!("collected|{}({disambiguator})", arg.node().name);
+    collect_impl(name, arg, group)
+}
+
+fn collect_impl<SP, C, T>(
+    name: alloc::string::String,
+    arg: NodeRef<SP>,
+    group: &impl PartyGroup<SP::Verifier>,
+) -> Node<C, Scalar<SP, T>>
+where
+    SP: SessionParameters,
+    C: Class,
+{
+    Node::new(Scalar::new(
+        name,
+        NodeKind::Collect {
+            arg,
+            group: group.clone_box(),
+        },
+    ))
 }

@@ -220,3 +220,266 @@
 //!     let _ = compute_scalar_opaque("s", &rng, |_rng: &SP::Rng| Ok(1u64));
 //! }
 //! ```
+//!
+//! # Mappings and messages
+//!
+//! The RNG example from the formalism, with every class annotated (compiles):
+//!
+//! ```
+//! use std::collections::BTreeSet;
+//!
+//! use ayatori::protocol_author_api::{RuntimeError, SenderError, SessionParameters, ThresholdGroup};
+//! use nodetest::*;
+//!
+//! fn rng_protocol<SP: SessionParameters>(
+//!     all_parties: &BTreeSet<SP::Verifier>,
+//! ) -> Result<Opaque<Scalar<SP, u64>>, RuntimeError> {
+//!     let modulus = public_input::<SP, u64>("modulus");
+//!     let rng = secret_rng::<SP>();
+//!     let (x_out, x_in) = broadcast_message::<SP, u64>("x");
+//!
+//!     let my_x: Opaque<_> = compute_scalar_opaque("my_x", (&rng, &modulus), |(_rng, m): (SP::Rng, &u64)| Ok(*m - 1));
+//!     let sent_x: Provable<_> = x_out.send(&my_x, all_parties);
+//!     let x: Provable<_> = x_in.receive();
+//!     let x_valid: Provable<_> = compute_mapping_provable("x_valid", (&modulus, &x), |_id, (m, x)| {
+//!         if x < m { Ok(*x) } else { Err(SenderError::new("out of range").into()) }
+//!     });
+//!     let xs: Opaque<_> = collect(&x_valid, &ThresholdGroup::new(all_parties));
+//!     let result: Opaque<_> = compute_scalar_opaque("result", (&modulus, &xs), |(m, xs)| {
+//!         Ok(xs.values().fold(0, |acc, x| (acc + x) % m))
+//!     });
+//!     result.when(&sent_x)
+//! }
+//!
+//! fn other_rules<SP: SessionParameters>(all_parties: &BTreeSet<SP::Verifier>) -> Result<(), RuntimeError> {
+//!     let modulus = public_input::<SP, u64>("modulus");
+//!     let key = secret_input::<SP, u64>("key");
+//!     let rng = secret_rng::<SP>();
+//!     let group = ThresholdGroup::new(all_parties);
+//!
+//!     // Mapping functions take scalars (including the RNG) and mappings in any order, and receive the entry ID.
+//!     let shares: Opaque<Mapping<SP, u64>> =
+//!         compute_mapping_opaque("shares", (&key, &rng), |_id, (k, _rng): (&u64, SP::Rng)| Ok(*k));
+//!     let public_m: Public<_> = compute_mapping_public("public_m", &modulus, |_id, m| Ok(*m));
+//!
+//!     // Direct messages; sending an opaque mapping gives a provable `sent` (fail(opq) = prov).
+//!     let (s_out, s_in) = direct_message::<SP, u64>("shares");
+//!     let sent_shares: Provable<Sent<SP>> = s_out.send(&shares, all_parties);
+//!     let received: Provable<_> = s_in.receive();
+//!
+//!     // mf-a with an opaque argument is only attributable; mf-u is unattributable.
+//!     let checked: Attributable<_> = compute_mapping_attributable("checked", (&key, &received), |_id, (k, r)| {
+//!         if r == k { Ok(*r) } else { Err(SenderError::new("mismatch").into()) }
+//!     });
+//!     let _: Unattributable<_> = compute_mapping_unattributable("u", &checked, |_id, c| Ok(*c));
+//!
+//!     // Collect keeps the class, except `prov` becomes `opq`.
+//!     let _: Public<_> = collect(&public_m, &group);
+//!     let _: Attributable<_> = collect(&checked, &group);
+//!     let _: Opaque<_> = collect_into("again", &received, &group);
+//!
+//!     // Sending an attributable value gives an attributable `sent`.
+//!     let (c_out, _c_in) = broadcast_message::<SP, u64>("c");
+//!     let c = compute_scalar_attributable("c", (), |()| Ok(1u64));
+//!     let sent_c: Attributable<Sent<SP>> = c_out.send(&c, all_parties);
+//!
+//!     // `sent` nodes as dependencies, and dependencies of mappings and `sent` nodes.
+//!     let d: Provable<_> = compute_scalar_provable("d", (), |()| Ok(1u64)).when(&sent_shares)?;
+//!     let _: Attributable<_> = compute_mapping_provable("m", &d, |_id, d| Ok(*d)).when(&sent_c)?;
+//!     let (e_out, _e_in) = broadcast_message::<SP, u64>("e");
+//!     let _: Attributable<Sent<SP>> = e_out.send(&d, all_parties).when(&sent_c)?;
+//!
+//!     // Forwarding.
+//!     let (f_out, f_in) = direct_message::<SP, u64>("f");
+//!     let _ = f_out.send(&shares, all_parties);
+//!     let fwd: Provable<Forwardable<SP, u64>> = f_in.receive_forwardable();
+//!     let unpacked: Provable<Mapping<SP, u64>> = fwd.unpack();
+//!     let _: Opaque<_> = collect(&unpacked, &group);
+//!     let (fw_out, fw_in) = forwarded_message::<SP, u64>("f-echo");
+//!     let _: Provable<Sent<SP>> = fw_out.send(&fwd, all_parties, all_parties);
+//!     let echoes: Provable<Mapping<SP, Collection<SP, u64>>> = fw_in.receive("f", all_parties, &group);
+//!     let _: Provable<_> = compute_mapping_provable("echo_check", &echoes, |_id, e| Ok(e.len()));
+//!     Ok(())
+//! }
+//! ```
+//!
+//! A mapping argument to a scalar function:
+//!
+//! ```compile_fail
+//! use std::collections::BTreeSet;
+//!
+//! use ayatori::protocol_author_api::{SessionParameters, ThresholdGroup};
+//! use nodetest::*;
+//!
+//! fn graph<SP: SessionParameters>() {
+//!     let (_out, x_in) = broadcast_message::<SP, u64>("x");
+//!     let x = x_in.receive();
+//!     let _ = compute_scalar_provable("s", &x, |x| Ok(*x));
+//! }
+//! ```
+//!
+//! An opaque argument (the RNG) to a provable mapping function:
+//!
+//! ```compile_fail
+//! use std::collections::BTreeSet;
+//!
+//! use ayatori::protocol_author_api::{SessionParameters, ThresholdGroup};
+//! use nodetest::*;
+//!
+//! fn graph<SP: SessionParameters>() {
+//!     let rng = secret_rng::<SP>();
+//!     let _ = compute_mapping_provable("m", &rng, |_id, _rng: SP::Rng| Ok(1u64));
+//! }
+//! ```
+//!
+//! A collected provable mapping is not provable:
+//!
+//! ```compile_fail
+//! use std::collections::BTreeSet;
+//!
+//! use ayatori::protocol_author_api::{SessionParameters, ThresholdGroup};
+//! use nodetest::*;
+//!
+//! fn graph<SP: SessionParameters>(all_parties: &BTreeSet<SP::Verifier>) {
+//!     let (_out, x_in) = broadcast_message::<SP, u64>("x");
+//!     let x = x_in.receive();
+//!     let _: Provable<_> = collect(&x, &ThresholdGroup::new(all_parties));
+//! }
+//! ```
+//!
+//! Sending the RNG:
+//!
+//! ```compile_fail
+//! use std::collections::BTreeSet;
+//!
+//! use ayatori::protocol_author_api::{SessionParameters, ThresholdGroup};
+//! use nodetest::*;
+//!
+//! fn graph<SP: SessionParameters>(all_parties: &BTreeSet<SP::Verifier>) {
+//!     let rng = secret_rng::<SP>();
+//!     let (out, _in) = broadcast_message::<SP, u64>("x");
+//!     let _ = out.send(&rng, all_parties);
+//! }
+//! ```
+//!
+//! Sending a value of the wrong type:
+//!
+//! ```compile_fail
+//! use std::collections::BTreeSet;
+//!
+//! use ayatori::protocol_author_api::{SessionParameters, ThresholdGroup};
+//! use nodetest::*;
+//!
+//! fn graph<SP: SessionParameters>(all_parties: &BTreeSet<SP::Verifier>) {
+//!     let x = public_input::<SP, u32>("x");
+//!     let (out, _in) = broadcast_message::<SP, u64>("x");
+//!     let _ = out.send(&x, all_parties);
+//! }
+//! ```
+//!
+//! Broadcasting a mapping:
+//!
+//! ```compile_fail
+//! use std::collections::BTreeSet;
+//!
+//! use ayatori::protocol_author_api::{SessionParameters, ThresholdGroup};
+//! use nodetest::*;
+//!
+//! fn graph<SP: SessionParameters>(all_parties: &BTreeSet<SP::Verifier>) {
+//!     let m = compute_mapping_public("m", (), |_id, ()| Ok(1u64));
+//!     let (out, _in) = broadcast_message::<SP, u64>("x");
+//!     let _ = out.send(&m, all_parties);
+//! }
+//! ```
+//!
+//! Using a channel half twice:
+//!
+//! ```compile_fail
+//! use std::collections::BTreeSet;
+//!
+//! use ayatori::protocol_author_api::{SessionParameters, ThresholdGroup};
+//! use nodetest::*;
+//!
+//! fn graph<SP: SessionParameters>() {
+//!     let (_out, x_in) = broadcast_message::<SP, u64>("x");
+//!     let _ = x_in.receive();
+//!     let _ = x_in.receive();
+//! }
+//! ```
+//!
+//! A `sent` node of an opaque value is not opaque (it is provable):
+//!
+//! ```compile_fail
+//! use std::collections::BTreeSet;
+//!
+//! use ayatori::protocol_author_api::{SessionParameters, ThresholdGroup};
+//! use nodetest::*;
+//!
+//! fn graph<SP: SessionParameters>(all_parties: &BTreeSet<SP::Verifier>) {
+//!     let s = compute_scalar_opaque("s", (), |()| Ok(1u64));
+//!     let (out, _in) = broadcast_message::<SP, u64>("x");
+//!     let _: Opaque<Sent<SP>> = out.send(&s, all_parties);
+//! }
+//! ```
+//!
+//! A mapping as a dependency:
+//!
+//! ```compile_fail
+//! use std::collections::BTreeSet;
+//!
+//! use ayatori::protocol_author_api::{SessionParameters, ThresholdGroup};
+//! use nodetest::*;
+//!
+//! fn graph<SP: SessionParameters>() {
+//!     let m = compute_mapping_public("m", (), |_id, ()| Ok(1u64));
+//!     let s = compute_scalar_public("s", (), |()| Ok(1u64));
+//!     let _ = s.when(&m);
+//! }
+//! ```
+//!
+//! A `sent` node as a function argument:
+//!
+//! ```compile_fail
+//! use std::collections::BTreeSet;
+//!
+//! use ayatori::protocol_author_api::{SessionParameters, ThresholdGroup};
+//! use nodetest::*;
+//!
+//! fn graph<SP: SessionParameters>(all_parties: &BTreeSet<SP::Verifier>) {
+//!     let s = compute_scalar_public("s", (), |()| Ok(1u64));
+//!     let (out, _in) = broadcast_message::<SP, u64>("x");
+//!     let sent = out.send(&s, all_parties);
+//!     let _ = compute_scalar_provable("t", &sent, |_| Ok(1u64));
+//! }
+//! ```
+//!
+//! Forwarding an ordinary mapping:
+//!
+//! ```compile_fail
+//! use std::collections::BTreeSet;
+//!
+//! use ayatori::protocol_author_api::{SessionParameters, ThresholdGroup};
+//! use nodetest::*;
+//!
+//! fn graph<SP: SessionParameters>(all_parties: &BTreeSet<SP::Verifier>) {
+//!     let (_out, x_in) = direct_message::<SP, u64>("x");
+//!     let x = x_in.receive();
+//!     let (out, _in) = forwarded_message::<SP, u64>("x-echo");
+//!     let _ = out.send(&x, all_parties, all_parties);
+//! }
+//! ```
+//!
+//! A forwardable node as a function argument:
+//!
+//! ```compile_fail
+//! use std::collections::BTreeSet;
+//!
+//! use ayatori::protocol_author_api::{SessionParameters, ThresholdGroup};
+//! use nodetest::*;
+//!
+//! fn graph<SP: SessionParameters>() {
+//!     let (_out, x_in) = direct_message::<SP, u64>("x");
+//!     let fwd = x_in.receive_forwardable();
+//!     let _ = compute_mapping_provable("m", &fwd, |_id, x: &u64| Ok(*x));
+//! }
+//! ```

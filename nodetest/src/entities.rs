@@ -11,7 +11,8 @@ use core::{
 };
 
 pub use ayatori::protocol_author_api::{
-    Erasable, MaybeAttributableError, RuntimeError, SessionParameters, SpuriousError, ThirdPartyError,
+    Erasable, MaybeAttributableError, PartyGroup, RuntimeError, SenderError, SessionParameters, SpuriousError,
+    ThirdPartyError,
 };
 
 /// Stand-in for `ayatori::entities::Value` (crate-private there).
