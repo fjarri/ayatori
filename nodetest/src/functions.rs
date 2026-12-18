@@ -42,7 +42,7 @@ type ErasedMappingFn<SP, E> =
 
 /// A scalar function of one of the kinds from the formalism.
 #[derive_where(Clone)]
-pub enum ScalarFunction<SP: SessionParameters> {
+pub(crate) enum ScalarFunction<SP: SessionParameters> {
     /// `sf-inf`
     Infallible(ErasedScalarFn<SP, NonAdversarialError>),
     /// `sf-a`
@@ -64,7 +64,7 @@ impl<SP: SessionParameters> Debug for ScalarFunction<SP> {
 
 /// A mapping function of one of the kinds from the formalism.
 #[derive_where(Clone)]
-pub enum MappingFunction<SP: SessionParameters> {
+pub(crate) enum MappingFunction<SP: SessionParameters> {
     /// `mf-inf`
     Infallible(ErasedMappingFn<SP, NonAdversarialError>),
     /// `mf-a`: a failure is blamed on the party whose entry is being computed.
@@ -134,6 +134,7 @@ where
 /// The context of a single function call.
 ///
 /// Used to derive per-call values from the stored ones (currently, a fresh RNG for every call).
+// TODO: can it be `pub(crate)`?
 #[derive_where(Debug, Clone)]
 pub struct CallContext<SP: SessionParameters> {
     /// The slot name of the node being computed.
@@ -143,6 +144,7 @@ pub struct CallContext<SP: SessionParameters> {
 }
 
 /// How a single argument is passed to the user function.
+// TODO: can `extract()` be hidden in a sealed trait?
 pub trait ExtractArg<SP: SessionParameters>: 'static {
     /// What the user function receives for this argument.
     type Ref<'a>;
