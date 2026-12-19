@@ -43,7 +43,7 @@
 
 use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
 
-use crate::{
+use super::{
     args::{FnArgs, MappingFn, ScalarFn},
     classes::{Att, Class, Collected, Opq, Prov, Pub, Unatt, Weakest},
     entities::{

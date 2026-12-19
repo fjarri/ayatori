@@ -1,41 +1,17 @@
-//! Stand-ins for `ayatori::entities`.
+//! Entities used by the typed graph.
 //!
-//! The public items are re-exported from `ayatori`.
-//! The crate-private ones (`Value`) are replaced by minimal local versions,
-//! and the ones that do not exist yet (`UnattributableFailure`) are defined here.
+//! Most are re-exported from `crate::entities`; the ones that do not exist there yet
+//! (`NonAdversarialError`, `UnattributableFailure`, `Either`) are defined here.
 
-use alloc::{string::String, sync::Arc};
-use core::{
-    any::Any,
-    fmt::{self, Debug},
+use alloc::string::String;
+
+pub(crate) use crate::{
+    entities::{
+        Erasable, MaybeAttributableError, PartyGroup, RuntimeError, SenderError, SerdeAdapter, SpuriousError,
+        ThirdPartyError, Value,
+    },
+    traits::SessionParameters,
 };
-
-pub use ayatori::protocol_author_api::{
-    Erasable, MaybeAttributableError, PartyGroup, RuntimeError, SenderError, SessionParameters, SpuriousError,
-    ThirdPartyError,
-};
-
-/// Stand-in for `ayatori::entities::Value` (crate-private there).
-#[derive(Clone)]
-pub struct Value(Arc<dyn Any + Send + Sync>);
-
-impl Value {
-    pub fn new<T: Erasable>(value: T) -> Self {
-        Self(Arc::new(value))
-    }
-
-    pub fn downcast_ref<T: Erasable>(&self) -> Result<&T, RuntimeError> {
-        self.0
-            .downcast_ref::<T>()
-            .ok_or_else(|| RuntimeError::new("Unexpected value type"))
-    }
-}
-
-impl Debug for Value {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Value(..)")
-    }
-}
 
 /// The error type for functions that cannot fail because of other parties (`sf-inf`).
 ///
@@ -46,7 +22,9 @@ impl Debug for Value {
 /// but whose name suggests failures of unattributable (`sf-u`) functions.
 #[derive(Debug, Clone)]
 pub enum NonAdversarialError {
+    /// An error that happened by chance, with negligible probability.
     Spurious(SpuriousError),
+    /// A local problem (a bug, misconfiguration, resource exhaustion).
     Runtime(RuntimeError),
 }
 
@@ -69,7 +47,9 @@ impl From<SpuriousError> for NonAdversarialError {
 pub enum UnattributableFailure {
     /// A failure that some party could have caused, but which cannot be blamed on anyone.
     Failure(String),
+    /// An error that happened by chance, with negligible probability.
     Spurious(SpuriousError),
+    /// A local problem (a bug, misconfiguration, resource exhaustion).
     Runtime(RuntimeError),
 }
 
@@ -88,6 +68,8 @@ impl From<SpuriousError> for UnattributableFailure {
 /// The result of a fork function, or the value of a `merge` node: one of two values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Either<L, R> {
+    /// The left value.
     Left(L),
+    /// The right value.
     Right(R),
 }

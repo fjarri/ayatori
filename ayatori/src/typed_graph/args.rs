@@ -7,7 +7,7 @@
 
 use alloc::{vec, vec::Vec};
 
-use crate::{
+use super::{
     classes::{Class, WeakensTo},
     entities::{Erasable, SessionParameters},
     erased::{self, ByRef, FreshRng, Single},

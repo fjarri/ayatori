@@ -15,7 +15,7 @@ use core::marker::PhantomData;
 use derive_where::derive_where;
 use serde::{Deserialize, Serialize};
 
-use crate::{
+use super::{
     classes::{Fail, Prov},
     constructors::Collection,
     entities::{Erasable, PartyGroup, SessionParameters},
@@ -52,7 +52,7 @@ pub fn broadcast_message<SP: SessionParameters, T: MessageValue>(
 /// The sending half of a broadcast message channel.
 #[derive_where(Debug)]
 pub struct BroadcastMessageOut<SP: SessionParameters, T> {
-    label: Label,
+    label: Label<SP>,
     phantom: PhantomData<fn() -> (SP, T)>,
 }
 
@@ -78,7 +78,7 @@ impl<SP: SessionParameters, T: MessageValue> BroadcastMessageOut<SP, T> {
 /// The receiving half of a broadcast message channel.
 #[derive_where(Debug)]
 pub struct BroadcastMessageIn<SP: SessionParameters, T> {
-    label: Label,
+    label: Label<SP>,
     phantom: PhantomData<fn() -> (SP, T)>,
 }
 
@@ -119,7 +119,7 @@ pub fn direct_message<SP: SessionParameters, T: MessageValue>(
 /// The sending half of a direct message channel.
 #[derive_where(Debug)]
 pub struct DirectMessageOut<SP: SessionParameters, T> {
-    label: Label,
+    label: Label<SP>,
     phantom: PhantomData<fn() -> (SP, T)>,
 }
 
@@ -147,7 +147,7 @@ impl<SP: SessionParameters, T: MessageValue> DirectMessageOut<SP, T> {
 /// The receiving half of a direct message channel.
 #[derive_where(Debug)]
 pub struct DirectMessageIn<SP: SessionParameters, T> {
-    label: Label,
+    label: Label<SP>,
     phantom: PhantomData<fn() -> (SP, T)>,
 }
 
@@ -208,7 +208,7 @@ pub fn forwarded_message<SP: SessionParameters, T: MessageValue>(
 /// The sending half of a channel for forwarded messages.
 #[derive_where(Debug)]
 pub struct ForwardedMessageOut<SP: SessionParameters, T> {
-    label: Label,
+    label: Label<SP>,
     phantom: PhantomData<fn() -> (SP, T)>,
 }
 
@@ -237,7 +237,7 @@ impl<SP: SessionParameters, T: MessageValue> ForwardedMessageOut<SP, T> {
 /// The receiving half of a channel for forwarded messages.
 #[derive_where(Debug)]
 pub struct ForwardedMessageIn<SP: SessionParameters, T> {
-    label: Label,
+    label: Label<SP>,
     phantom: PhantomData<fn() -> (SP, T)>,
 }
 

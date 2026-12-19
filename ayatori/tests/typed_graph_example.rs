@@ -5,9 +5,12 @@ extern crate alloc;
 
 use alloc::string::String;
 
-use nodetest::{
-    Att, Node, Pub, Scalar, SessionParameters, Unatt, UnattributableFailure, compute_scalar_attributable,
-    compute_scalar_public, compute_scalar_unattributable, public_input,
+use ayatori::protocol_author_api::{
+    SessionParameters,
+    typed_graph::{
+        Att, Node, Pub, Scalar, Unatt, UnattributableFailure, compute_scalar_attributable, compute_scalar_public,
+        compute_scalar_unattributable, public_input,
+    },
 };
 
 // Plain functions work as well as closures.

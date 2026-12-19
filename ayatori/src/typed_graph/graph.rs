@@ -6,9 +6,10 @@ use alloc::{boxed::Box, collections::BTreeSet, format, string::String, sync::Arc
 use core::fmt;
 
 use derive_where::derive_where;
+use serde::{Deserialize, Serialize};
 
-use crate::{
-    entities::{PartyGroup, RuntimeError, SessionParameters},
+use super::{
+    entities::{Erasable, PartyGroup, RuntimeError, SerdeAdapter, SessionParameters},
     erased::{MappingFunction, ScalarFunction},
 };
 
@@ -126,24 +127,23 @@ pub(crate) enum Shape {
     Sent,
 }
 
-/// A message label `L` along with the type of the message's value.
-#[derive(Debug, Clone)]
-pub(crate) struct Label {
+/// A message label `L` along with the (de)serializer for the message's value.
+#[derive_where(Debug, Clone)]
+pub(crate) struct Label<SP: SessionParameters> {
     pub(crate) name: String,
-    // TODO: a `SerdeAdapter` (its constructor is crate-private in `ayatori`).
-    pub(crate) value_type: &'static str,
+    pub(crate) serde_adapter: SerdeAdapter<SP::WireFormat>,
 }
 
-impl Label {
-    pub(crate) fn new<T>(name: &str) -> Self {
+impl<SP: SessionParameters> Label<SP> {
+    pub(crate) fn new<T: Erasable + Serialize + for<'de> Deserialize<'de>>(name: &str) -> Self {
         Self {
             name: name.into(),
-            value_type: core::any::type_name::<T>(),
+            serde_adapter: SerdeAdapter::new::<T>(),
         }
     }
 }
 
-impl fmt::Display for Label {
+impl<SP: SessionParameters> fmt::Display for Label<SP> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.name)
     }
@@ -189,34 +189,34 @@ pub(crate) enum NodeKind<SP: SessionParameters> {
     },
     /// `send-broadcast-message(L, s, P) -> sent`
     SendBroadcast {
-        label: Label,
+        label: Label<SP>,
         arg: NodeRef<SP>,
         destinations: BTreeSet<SP::Verifier>,
     },
     /// `send-direct-message(L, m, P) -> sent`
     SendDirect {
-        label: Label,
+        label: Label<SP>,
         arg: NodeRef<SP>,
         destinations: BTreeSet<SP::Verifier>,
     },
     /// `receive-broadcast-message(L) -> m`
-    ReceiveBroadcast { label: Label },
+    ReceiveBroadcast { label: Label<SP> },
     /// `receive-direct-message(L) -> m`
-    ReceiveDirect { label: Label },
+    ReceiveDirect { label: Label<SP> },
     /// `receive-forwardable(L) -> fwd`
-    ReceiveForwardable { label: Label },
+    ReceiveForwardable { label: Label<SP> },
     /// `unpack-forwardable(fwd) -> m`
     UnpackForwardable { arg: NodeRef<SP> },
     /// `send-forwarded(L_forwarded, fwd, P_senders, P_destinations) -> sent`
     SendForwarded {
-        label: Label,
+        label: Label<SP>,
         arg: NodeRef<SP>,
         senders: BTreeSet<SP::Verifier>,
         destinations: BTreeSet<SP::Verifier>,
     },
     /// `receive-forwarded(L_forwarded, L_original, P_senders, Q_forwarders) -> m`
     ReceiveForwarded {
-        label: Label,
+        label: Label<SP>,
         original_label: String,
         senders: BTreeSet<SP::Verifier>,
         forwarders: Box<dyn PartyGroup<SP::Verifier>>,

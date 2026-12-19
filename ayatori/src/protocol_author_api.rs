@@ -20,3 +20,11 @@ pub use crate::{
     },
     traits::{ComposableProtocol, ExecutableProtocol, PartyId, SessionParameters, WireFormat},
 };
+
+/// The new graph API, with the failure class of every node tracked at compile time
+/// (see the "User-facing representation" chapter of the book).
+///
+/// Will replace the graph nodes above.
+pub mod typed_graph {
+    pub use crate::typed_graph::*;
+}

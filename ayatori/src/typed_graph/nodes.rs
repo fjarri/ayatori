@@ -6,7 +6,7 @@ use core::marker::PhantomData;
 
 use derive_where::derive_where;
 
-use crate::{
+use super::{
     classes::{Class, WeakensTo, WithDependency},
     entities::{RuntimeError, SessionParameters},
     erased::ScalarFunction,
@@ -149,7 +149,7 @@ impl<SP: SessionParameters> Rng<SP> {
 
 /// A scalar node (`s`) whose value has type `T`.
 ///
-/// Never handed to the user bare: it is always wrapped in [`Node`](crate::Node) with a class marker.
+/// Never handed to the user bare: it is always wrapped in [`Node`](super::Node) with a class marker.
 #[derive_where(Debug)]
 pub struct Scalar<SP: SessionParameters, T> {
     pub(crate) node: NodeRef<SP>,
@@ -171,7 +171,7 @@ impl<SP: SessionParameters, T> Scalar<SP, T> {
 
 /// A mapping node (`m`): a value of type `T` for every party ID, filled entry by entry.
 ///
-/// Never handed to the user bare: it is always wrapped in [`Node`](crate::Node) with a class marker.
+/// Never handed to the user bare: it is always wrapped in [`Node`](super::Node) with a class marker.
 #[derive_where(Debug)]
 pub struct Mapping<SP: SessionParameters, T> {
     pub(crate) node: NodeRef<SP>,
@@ -203,7 +203,7 @@ pub struct Forwardable<SP: SessionParameters, T> {
 }
 
 impl<SP: SessionParameters, T> Forwardable<SP, T> {
-    pub(crate) fn new(label: Label) -> Self {
+    pub(crate) fn new(label: Label<SP>) -> Self {
         let name = label.name.clone();
         let node = NodeRef::new(format!("signed-remote|{name}"), NodeKind::ReceiveForwardable { label });
         let unpacked = NodeRef::new(

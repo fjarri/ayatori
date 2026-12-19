@@ -10,6 +10,11 @@ mod flat_representation;
 mod graph_representation;
 mod traced_error;
 mod traits;
+#[expect(
+    dead_code,
+    reason = "the node contents are only read by the graph processing, which does not use this module yet"
+)]
+mod typed_graph;
 
 pub mod protocol_author_api;
 pub mod protocol_user_api;

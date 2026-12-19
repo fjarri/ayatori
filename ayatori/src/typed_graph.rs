@@ -1,19 +1,14 @@
-#![no_std]
-#![allow(missing_docs)]
-// Most of the node contents are only read by the (not yet written) graph processing logic.
-#![allow(dead_code)]
-
-//! A prototype of the user-facing graph node types described in `book/src/formalism.md`.
+//! The user-facing graph node types described in `book/src/formalism.md`.
 //!
 //! Scalar, mapping, forwardable and `sent` nodes, with the failure class of every node tracked at compile time.
-//! Only the types, constructors and conversions are here; the actual logic is stubbed.
-
-extern crate alloc;
+//! Only the types, constructors and conversions are here; the graph processing still uses
+//! [`graph_representation`](crate::graph_representation), and will be switched over to this module.
+//!
+//! Exported as [`protocol_author_api::typed_graph`](crate::protocol_author_api::typed_graph).
 
 mod args;
 mod classes;
-#[doc(hidden)]
-pub mod compile_checks;
+mod compile_checks;
 mod constructors;
 mod entities;
 mod erased;
@@ -21,7 +16,7 @@ mod graph;
 mod messages;
 mod nodes;
 mod sealed;
-#[cfg(test)]
+#[cfg(all(test, feature = "dev"))]
 mod tests;
 
 pub use args::{FnArg, FnArgs, MappingFn, ScalarFn};
@@ -33,7 +28,7 @@ pub use constructors::{
     compute_scalar_opaque, compute_scalar_provable, compute_scalar_public, compute_scalar_unattributable, merge,
     merge_sent, public_input, secret_input, secret_rng,
 };
-pub use entities::{Either, NonAdversarialError, SessionParameters, UnattributableFailure};
+pub use entities::{Either, NonAdversarialError, UnattributableFailure};
 pub use erased::ExtractArgs;
 pub use messages::{
     BroadcastMessageIn, BroadcastMessageOut, DirectMessageIn, DirectMessageOut, ForwardedMessageIn,

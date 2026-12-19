@@ -7,7 +7,7 @@
 //! derived for that specific call.
 //! Internally the function is wrapped into one taking a list of erased values in the same order.
 //!
-//! This module only depends on [`entities`](crate::entities): it knows nothing about nodes.
+//! This module only depends on [`entities`](super::entities): it knows nothing about nodes.
 
 use alloc::{string::String, sync::Arc};
 use core::{
@@ -18,12 +18,12 @@ use core::{
 
 use derive_where::derive_where;
 
-use crate::entities::{
+use super::entities::{
     Either, Erasable, MaybeAttributableError, NonAdversarialError, RuntimeError, SenderError, SessionParameters,
     ThirdPartyError, UnattributableFailure, Value,
 };
 
-/// Sealed supertraits of the extraction traits (see `crate::sealed` for the rationale).
+/// Sealed supertraits of the extraction traits (see `super::sealed` for the rationale).
 pub(crate) mod sealed {
     use super::{CallContext, RuntimeError, SessionParameters, Value};
 
@@ -185,7 +185,7 @@ impl<SP: SessionParameters> sealed::ExtractArg<SP> for FreshRng {
 }
 
 /// A `'static` description of argument types: what the user function receives,
-/// as given by [`FnArgs::Types`](crate::FnArgs::Types).
+/// as given by [`FnArgs::Types`](super::FnArgs::Types).
 ///
 /// Kept separate from the argument tuples themselves (which hold references to nodes)
 /// so that it can be captured in the `'static` erased function.
@@ -269,7 +269,7 @@ impl_extract_args!(A1, A2, A3, A4, A5, A6, A7, A8);
 // RNG source
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// The stored value of an [`Rng`](crate::Rng) node: derives independent RNGs for individual function calls.
+/// The stored value of an [`Rng`](super::Rng) node: derives independent RNGs for individual function calls.
 pub(crate) struct RngSource<SP: SessionParameters> {
     // TODO: a master seed, created from the RNG passed to the session.
     phantom: PhantomData<fn() -> SP>,

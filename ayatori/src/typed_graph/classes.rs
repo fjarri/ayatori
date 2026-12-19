@@ -19,7 +19,7 @@
 //! - [`Collected`] is the class of a `collect` result;
 //! - [`Weakest`] is the weakest of two classes (used for `merge`).
 
-use crate::sealed;
+use super::sealed;
 
 /// A failure class marker.
 pub trait Class: sealed::Class + 'static {}

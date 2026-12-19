@@ -4,7 +4,7 @@
 //!
 //! ```
 //! use ayatori::protocol_author_api::{RuntimeError, SessionParameters};
-//! use nodetest::*;
+//! use ayatori::protocol_author_api::typed_graph::*;
 //!
 //! fn pv_dep<SP: SessionParameters>(x: &Node<Pub, Scalar<SP, u64>>) -> Node<Prov, Scalar<SP, u64>> {
 //!     compute_scalar_provable("pv_dep", x, |x| Ok(*x))
@@ -57,7 +57,7 @@
 //!
 //! ```compile_fail
 //! use ayatori::protocol_author_api::SessionParameters;
-//! use nodetest::*;
+//! use ayatori::protocol_author_api::typed_graph::*;
 //!
 //! fn graph<SP: SessionParameters>() {
 //!     let x = public_input::<SP, u64>("x").weaken_to::<Unatt>();
@@ -69,7 +69,7 @@
 //!
 //! ```compile_fail
 //! use ayatori::protocol_author_api::SessionParameters;
-//! use nodetest::*;
+//! use ayatori::protocol_author_api::typed_graph::*;
 //!
 //! fn graph<SP: SessionParameters>() {
 //!     let x = public_input::<SP, u64>("x").weaken_to::<Att>();
@@ -81,7 +81,7 @@
 //!
 //! ```compile_fail
 //! use ayatori::protocol_author_api::SessionParameters;
-//! use nodetest::*;
+//! use ayatori::protocol_author_api::typed_graph::*;
 //!
 //! fn graph<SP: SessionParameters>() {
 //!     let x = public_input::<SP, u64>("x");
@@ -94,7 +94,7 @@
 //!
 //! ```compile_fail
 //! use ayatori::protocol_author_api::SessionParameters;
-//! use nodetest::*;
+//! use ayatori::protocol_author_api::typed_graph::*;
 //!
 //! fn graph<SP: SessionParameters>() {
 //!     let x = public_input::<SP, u64>("x").weaken_to::<Unatt>();
@@ -106,7 +106,7 @@
 //!
 //! ```compile_fail
 //! use ayatori::protocol_author_api::SessionParameters;
-//! use nodetest::*;
+//! use ayatori::protocol_author_api::typed_graph::*;
 //!
 //! fn graph<SP: SessionParameters>() {
 //!     let x = public_input::<SP, u64>("x");
@@ -119,7 +119,7 @@
 //!
 //! ```compile_fail
 //! use ayatori::protocol_author_api::SessionParameters;
-//! use nodetest::*;
+//! use ayatori::protocol_author_api::typed_graph::*;
 //!
 //! fn graph<SP: SessionParameters>() {
 //!     let x = public_input::<SP, u64>("x");
@@ -131,7 +131,7 @@
 //!
 //! ```compile_fail
 //! use ayatori::protocol_author_api::SessionParameters;
-//! use nodetest::*;
+//! use ayatori::protocol_author_api::typed_graph::*;
 //!
 //! fn graph<SP: SessionParameters>() {
 //!     let x = public_input::<SP, u64>("x");
@@ -142,7 +142,7 @@
 //! Defining a new class (the class traits are sealed):
 //!
 //! ```compile_fail
-//! use nodetest::*;
+//! use ayatori::protocol_author_api::typed_graph::*;
 //!
 //! struct Mine;
 //! impl Class for Mine {}
@@ -151,7 +151,7 @@
 //! Extending the class order with a user type (allowed by the orphan rules, rejected by sealing):
 //!
 //! ```compile_fail
-//! use nodetest::*;
+//! use ayatori::protocol_author_api::typed_graph::*;
 //!
 //! struct Mine;
 //! impl WeakensTo<Mine> for Unatt {}
@@ -161,7 +161,7 @@
 //!
 //! ```compile_fail
 //! use ayatori::protocol_author_api::SessionParameters;
-//! use nodetest::*;
+//! use ayatori::protocol_author_api::typed_graph::*;
 //!
 //! struct Laundered<SP: SessionParameters>(Node<Unatt, Scalar<SP, u64>>);
 //!
@@ -174,7 +174,7 @@
 //!
 //! ```compile_fail
 //! use ayatori::protocol_author_api::SessionParameters;
-//! use nodetest::*;
+//! use ayatori::protocol_author_api::typed_graph::*;
 //!
 //! struct Mine;
 //!
@@ -187,7 +187,7 @@
 //!
 //! ```compile_fail
 //! use ayatori::protocol_author_api::SessionParameters;
-//! use nodetest::*;
+//! use ayatori::protocol_author_api::typed_graph::*;
 //!
 //! fn graph<SP: SessionParameters>() {
 //!     let rng = secret_rng::<SP>();
@@ -199,7 +199,7 @@
 //!
 //! ```compile_fail
 //! use ayatori::protocol_author_api::SessionParameters;
-//! use nodetest::*;
+//! use ayatori::protocol_author_api::typed_graph::*;
 //!
 //! fn graph<SP: SessionParameters>() {
 //!     let rng = secret_rng::<SP>();
@@ -211,7 +211,7 @@
 //!
 //! ```compile_fail
 //! use ayatori::protocol_author_api::SessionParameters;
-//! use nodetest::*;
+//! use ayatori::protocol_author_api::typed_graph::*;
 //!
 //! fn graph<SP: SessionParameters>() {
 //!     let rng = secret_rng::<SP>();
@@ -224,7 +224,7 @@
 //!
 //! ```compile_fail
 //! use ayatori::protocol_author_api::SessionParameters;
-//! use nodetest::*;
+//! use ayatori::protocol_author_api::typed_graph::*;
 //!
 //! fn graph<SP: SessionParameters>() {
 //!     let rng = secret_rng::<SP>();
@@ -237,7 +237,7 @@
 //!
 //! ```compile_fail
 //! use ayatori::protocol_author_api::SessionParameters;
-//! use nodetest::*;
+//! use ayatori::protocol_author_api::typed_graph::*;
 //!
 //! fn graph<SP: SessionParameters>() {
 //!     let rng = secret_rng::<SP>();
@@ -253,7 +253,7 @@
 //! use std::collections::BTreeSet;
 //!
 //! use ayatori::protocol_author_api::{RuntimeError, SenderError, SessionParameters, ThresholdGroup};
-//! use nodetest::*;
+//! use ayatori::protocol_author_api::typed_graph::*;
 //!
 //! fn rng_protocol<SP: SessionParameters>(
 //!     all_parties: &BTreeSet<SP::Verifier>,
@@ -333,7 +333,7 @@
 //! use std::collections::BTreeSet;
 //!
 //! use ayatori::protocol_author_api::{SessionParameters, ThresholdGroup};
-//! use nodetest::*;
+//! use ayatori::protocol_author_api::typed_graph::*;
 //!
 //! fn graph<SP: SessionParameters>() {
 //!     let (_out, x_in) = broadcast_message::<SP, u64>("x");
@@ -348,7 +348,7 @@
 //! use std::collections::BTreeSet;
 //!
 //! use ayatori::protocol_author_api::{SessionParameters, ThresholdGroup};
-//! use nodetest::*;
+//! use ayatori::protocol_author_api::typed_graph::*;
 //!
 //! fn graph<SP: SessionParameters>() {
 //!     let rng = secret_rng::<SP>();
@@ -362,7 +362,7 @@
 //! use std::collections::BTreeSet;
 //!
 //! use ayatori::protocol_author_api::{SessionParameters, ThresholdGroup};
-//! use nodetest::*;
+//! use ayatori::protocol_author_api::typed_graph::*;
 //!
 //! fn graph<SP: SessionParameters>(all_parties: &BTreeSet<SP::Verifier>) {
 //!     let (_out, x_in) = broadcast_message::<SP, u64>("x");
@@ -377,7 +377,7 @@
 //! use std::collections::BTreeSet;
 //!
 //! use ayatori::protocol_author_api::{SessionParameters, ThresholdGroup};
-//! use nodetest::*;
+//! use ayatori::protocol_author_api::typed_graph::*;
 //!
 //! fn graph<SP: SessionParameters>(all_parties: &BTreeSet<SP::Verifier>) {
 //!     let rng = secret_rng::<SP>();
@@ -392,7 +392,7 @@
 //! use std::collections::BTreeSet;
 //!
 //! use ayatori::protocol_author_api::{SessionParameters, ThresholdGroup};
-//! use nodetest::*;
+//! use ayatori::protocol_author_api::typed_graph::*;
 //!
 //! fn graph<SP: SessionParameters>(all_parties: &BTreeSet<SP::Verifier>) {
 //!     let x = public_input::<SP, u32>("x");
@@ -407,7 +407,7 @@
 //! use std::collections::BTreeSet;
 //!
 //! use ayatori::protocol_author_api::{SessionParameters, ThresholdGroup};
-//! use nodetest::*;
+//! use ayatori::protocol_author_api::typed_graph::*;
 //!
 //! fn graph<SP: SessionParameters>(all_parties: &BTreeSet<SP::Verifier>) {
 //!     let m = compute_mapping_public("m", (), |_id, ()| Ok(1u64));
@@ -422,7 +422,7 @@
 //! use std::collections::BTreeSet;
 //!
 //! use ayatori::protocol_author_api::{SessionParameters, ThresholdGroup};
-//! use nodetest::*;
+//! use ayatori::protocol_author_api::typed_graph::*;
 //!
 //! fn graph<SP: SessionParameters>() {
 //!     let (_out, x_in) = broadcast_message::<SP, u64>("x");
@@ -437,7 +437,7 @@
 //! use std::collections::BTreeSet;
 //!
 //! use ayatori::protocol_author_api::{SessionParameters, ThresholdGroup};
-//! use nodetest::*;
+//! use ayatori::protocol_author_api::typed_graph::*;
 //!
 //! fn graph<SP: SessionParameters>(all_parties: &BTreeSet<SP::Verifier>) {
 //!     let s = compute_scalar_opaque("s", (), |()| Ok(1u64));
@@ -452,7 +452,7 @@
 //! use std::collections::BTreeSet;
 //!
 //! use ayatori::protocol_author_api::{SessionParameters, ThresholdGroup};
-//! use nodetest::*;
+//! use ayatori::protocol_author_api::typed_graph::*;
 //!
 //! fn graph<SP: SessionParameters>() {
 //!     let m = compute_mapping_public("m", (), |_id, ()| Ok(1u64));
@@ -467,7 +467,7 @@
 //! use std::collections::BTreeSet;
 //!
 //! use ayatori::protocol_author_api::{SessionParameters, ThresholdGroup};
-//! use nodetest::*;
+//! use ayatori::protocol_author_api::typed_graph::*;
 //!
 //! fn graph<SP: SessionParameters>(all_parties: &BTreeSet<SP::Verifier>) {
 //!     let s = compute_scalar_public("s", (), |()| Ok(1u64));
@@ -483,7 +483,7 @@
 //! use std::collections::BTreeSet;
 //!
 //! use ayatori::protocol_author_api::{SessionParameters, ThresholdGroup};
-//! use nodetest::*;
+//! use ayatori::protocol_author_api::typed_graph::*;
 //!
 //! fn graph<SP: SessionParameters>(all_parties: &BTreeSet<SP::Verifier>) {
 //!     let (_out, x_in) = direct_message::<SP, u64>("x");
@@ -499,7 +499,7 @@
 //! use std::collections::BTreeSet;
 //!
 //! use ayatori::protocol_author_api::{SessionParameters, ThresholdGroup};
-//! use nodetest::*;
+//! use ayatori::protocol_author_api::typed_graph::*;
 //!
 //! fn graph<SP: SessionParameters>() {
 //!     let (_out, x_in) = direct_message::<SP, u64>("x");
@@ -516,7 +516,7 @@
 //! use std::collections::BTreeSet;
 //!
 //! use ayatori::protocol_author_api::{RuntimeError, SenderError, SessionParameters, ThresholdGroup};
-//! use nodetest::*;
+//! use ayatori::protocol_author_api::typed_graph::*;
 //!
 //! fn error_round<SP: SessionParameters>(
 //!     all_parties: &BTreeSet<SP::Verifier>,
@@ -572,7 +572,7 @@
 //! use std::collections::BTreeSet;
 //!
 //! use ayatori::protocol_author_api::{RuntimeError, SessionParameters};
-//! use nodetest::*;
+//! use ayatori::protocol_author_api::typed_graph::*;
 //!
 //! fn graph<SP: SessionParameters>() -> Result<(), RuntimeError> {
 //!     let x = public_input::<SP, u64>("x");
@@ -589,7 +589,7 @@
 //! use std::collections::BTreeSet;
 //!
 //! use ayatori::protocol_author_api::{RuntimeError, SessionParameters};
-//! use nodetest::*;
+//! use ayatori::protocol_author_api::typed_graph::*;
 //!
 //! fn graph<SP: SessionParameters>(all_parties: &BTreeSet<SP::Verifier>) -> Result<(), RuntimeError> {
 //!     let x = public_input::<SP, u64>("x");
@@ -607,7 +607,7 @@
 //! use std::collections::BTreeSet;
 //!
 //! use ayatori::protocol_author_api::{RuntimeError, SessionParameters};
-//! use nodetest::*;
+//! use ayatori::protocol_author_api::typed_graph::*;
 //!
 //! fn graph<SP: SessionParameters>() {
 //!     let m = compute_mapping_public("m", (), |_id, ()| Ok(1u64));
@@ -621,7 +621,7 @@
 //! use std::collections::BTreeSet;
 //!
 //! use ayatori::protocol_author_api::{RuntimeError, SessionParameters};
-//! use nodetest::*;
+//! use ayatori::protocol_author_api::typed_graph::*;
 //!
 //! fn graph<SP: SessionParameters>() {
 //!     let x = public_input::<SP, u64>("x");

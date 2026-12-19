@@ -2,15 +2,15 @@
 
 use alloc::collections::BTreeSet;
 
-use ayatori::{
-    dev::{BinaryFormat, TestSessionParams},
-    protocol_author_api::ThresholdGroup,
-};
 use rand_chacha::ChaCha8Rng;
 
-use crate::{
+use super::{
     Either, ForkOutputs, Pub, broadcast_message, collect, collect_into, compute_fork_public, compute_mapping_public,
     compute_scalar_public, direct_message, merge, merge_sent, public_input,
+};
+use crate::{
+    dev::{BinaryFormat, TestSessionParams},
+    entities::ThresholdGroup,
 };
 
 type SP = TestSessionParams<BinaryFormat, ChaCha8Rng>;
@@ -83,7 +83,7 @@ fn collected_slot_names() {
 #[test]
 #[should_panic(expected = "arguments of unexpected shapes")]
 fn wrong_argument_shape_is_caught() {
-    use crate::graph::{Label, NodeKind, NodeRef};
+    use super::graph::{Label, NodeKind, NodeRef};
 
     let m = compute_mapping_public::<SP, _, _, _>("m", (), |_id, ()| Ok(1u64));
     let _ = NodeRef::new(
