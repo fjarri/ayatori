@@ -1,61 +1,71 @@
-use alloc::{
-    collections::{BTreeMap, BTreeSet},
-    string::String,
-};
+use alloc::{collections::BTreeSet, vec::Vec};
 
 use super::rules::OnError;
 use crate::{
     entities::{
-        AnyTag, ComputedMappingTag, ComputedScalarTag, DeserializeFunction, FullName, LocalSignedBCTag,
-        LocalSignedDMTag, MappingFunction, MappingTag, MergedScalarTag, ReceivedTag, RemoteSignedTag, ScalarFunction,
-        ScalarTag, SentBCTag, SentDMTag, SerdeAdapter, SerializeAndSignBCFunction, SerializeAndSignDMFunction,
+        AnyTag, ComputedMappingTag, ComputedScalarTag, FullName, LocalSignedBCTag, LocalSignedDMTag, MappingTag,
+        MergedScalarTag, ReceivedTag, RemoteSignedTag, ScalarTag, SentBCTag, SentDMTag, SerdeAdapter,
     },
     traits::SessionParameters,
+    typed_graph::{MappingFunction, ScalarFunction, Side},
 };
 
+/// Calls a scalar function (`sf`, or the function of a fork) with the given positional arguments.
 #[derive_where::derive_where(Debug)]
 pub(crate) struct ComputeScalarAction<SP: SessionParameters> {
     pub(crate) store_in: ComputedScalarTag,
     pub(crate) function: ScalarFunction<SP>,
-    pub(crate) args: BTreeMap<String, ScalarTag>,
+    pub(crate) args: Vec<ScalarTag>,
 }
 
+/// Takes the value of one side of a computed fork; stores nothing if the fork returned the other side.
+#[derive(Debug)]
+pub(crate) struct ForkOutputAction {
+    pub(crate) store_in: ComputedScalarTag,
+    pub(crate) fork: ComputedScalarTag,
+    pub(crate) side: Side,
+}
+
+/// Calls a mapping function for the entry `index`, with the given positional arguments
+/// (for mapping arguments, their entries for `index` are passed).
 #[derive_where::derive_where(Debug)]
 pub(crate) struct ComputeMappingElementAction<SP: SessionParameters> {
     pub(crate) store_in: ComputedMappingTag,
     pub(crate) index: SP::Verifier,
     pub(crate) function: MappingFunction<SP>,
-    pub(crate) args: BTreeMap<String, AnyTag>,
+    pub(crate) args: Vec<AnyTag>,
     pub(crate) on_error: OnError,
 }
 
+/// Serializes and signs a scalar value to be broadcasted.
 #[derive_where::derive_where(Debug)]
 pub(crate) struct ComputeSerializeAndSignScalarAction<SP: SessionParameters> {
     pub(crate) store_in: LocalSignedBCTag,
-    pub(crate) function: SerializeAndSignBCFunction<SP>,
     pub(crate) data: ScalarTag,
     pub(crate) message_name: FullName,
     pub(crate) serde_adapter: SerdeAdapter<SP::WireFormat>,
 }
 
+/// Serializes and signs the entry `index` of a mapping, to be sent to `index` as a direct message.
 #[derive_where::derive_where(Debug)]
 pub(crate) struct ComputeSerializeAndSignElementAction<SP: SessionParameters> {
     pub(crate) store_in: LocalSignedDMTag,
     pub(crate) index: SP::Verifier,
-    pub(crate) function: SerializeAndSignDMFunction<SP>,
-    pub(crate) data: AnyTag,
+    pub(crate) data: MappingTag,
     pub(crate) message_name: FullName,
     pub(crate) serde_adapter: SerdeAdapter<SP::WireFormat>,
 }
 
+/// Checks and deserializes a signed value received from `index`.
 #[derive_where::derive_where(Debug)]
 pub(crate) struct ComputeDeserializeElementAction<SP: SessionParameters> {
     pub(crate) store_in: ReceivedTag,
     pub(crate) index: SP::Verifier,
-    pub(crate) function: DeserializeFunction<SP>,
     pub(crate) data: RemoteSignedTag,
     pub(crate) serde_adapter: SerdeAdapter<SP::WireFormat>,
     pub(crate) expected_senders: BTreeSet<SP::Verifier>,
+    /// Whether a destination is expected in the metadata (a direct message), or not (a broadcast).
+    pub(crate) is_direct: bool,
     pub(crate) on_error: OnError,
 }
 
@@ -73,6 +83,8 @@ pub(crate) struct SendDMAction<SP: SessionParameters> {
     pub(crate) destination: SP::Verifier,
 }
 
+/// Collects the ready entries of a mapping with the given IDs into a scalar
+/// (also used for `send_all`, where the mapping is the `sent-dm` one).
 #[derive_where::derive_where(Debug)]
 pub(crate) struct CollectAction<SP: SessionParameters> {
     pub(crate) store_in: ScalarTag,
@@ -80,6 +92,7 @@ pub(crate) struct CollectAction<SP: SessionParameters> {
     pub(crate) sources: BTreeSet<SP::Verifier>,
 }
 
+/// Takes the value of whichever of the two (mutually exclusive) scalars is ready.
 #[derive(Debug)]
 pub(crate) struct MergeScalarsAction {
     pub(crate) store_in: MergedScalarTag,
@@ -90,6 +103,7 @@ pub(crate) struct MergeScalarsAction {
 #[derive_where::derive_where(Debug)]
 pub(crate) enum Action<SP: SessionParameters> {
     ComputeScalar(ComputeScalarAction<SP>),
+    ForkOutput(ForkOutputAction),
     ComputeMappingElement(ComputeMappingElementAction<SP>),
     ComputeSerializeAndSignScalar(ComputeSerializeAndSignScalarAction<SP>),
     ComputeSerializeAndSignElement(ComputeSerializeAndSignElementAction<SP>),

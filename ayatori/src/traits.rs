@@ -12,7 +12,7 @@ use crate::{
 };
 
 #[cfg(doc)]
-use crate::{protocol_author_api::call_protocol, protocol_user_api::Session};
+use crate::protocol_author_api::call_protocol;
 
 /// An ID of a protocol participant.
 pub trait PartyId:
@@ -71,7 +71,8 @@ pub trait SessionParameters: 'static {
     type WireFormat: WireFormat;
 }
 
-/// Defines a protocol executable by a [`Session`].
+/// Defines a protocol executable by a `Session`.
+// TODO: restore the link to `Session` when `execution` is re-enabled (Phase C2).
 pub trait ExecutableProtocol<SP: SessionParameters>: ComposableProtocol<SP, OutputNode: Into<OutputNode<SP>>> {
     /// Public data shared by all the participants.
     type SharedData;

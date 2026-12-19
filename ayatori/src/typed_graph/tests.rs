@@ -192,3 +192,30 @@ fn fork_dependency_guards_both_outputs() {
     assert!(merge(&gl, &right).is_ok());
     assert!(merge(&gr, &right).is_ok());
 }
+
+#[test]
+fn traversal_order() {
+    use super::{Edges, leaves_first, roots_first};
+
+    // A diamond with a dependency: `d = f(b, c)` when `e`, `b = f(a)`, `c = f(a)`.
+    let node_a = public_input::<SP, u64>("a");
+    let node_e = public_input::<SP, u64>("e");
+    let node_b = compute_scalar_public("b", &node_a, |a| Ok(*a));
+    let node_c = compute_scalar_public("c", &node_a, |a| Ok(*a));
+    let node_d = compute_scalar_public("d", (&node_b, &node_c), |(b, c)| Ok(b.wrapping_add(*c)))
+        .when(&node_e)
+        .unwrap();
+    let root = node_d.node.node;
+
+    let names = |nodes: alloc::vec::Vec<super::NodeRef<SP>>| {
+        nodes
+            .iter()
+            .map(|node| node.node().name.clone())
+            .collect::<alloc::vec::Vec<_>>()
+    };
+    // Every node is listed once, after its arguments and dependencies.
+    assert_eq!(names(leaves_first(&root, Edges::All)), ["a", "b", "c", "e", "d"]);
+    assert_eq!(names(roots_first(&root, Edges::All)), ["d", "e", "c", "b", "a"]);
+    // Dependencies are not followed.
+    assert_eq!(names(leaves_first(&root, Edges::ArgsOnly)), ["a", "b", "c", "d"]);
+}

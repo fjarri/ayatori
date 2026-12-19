@@ -78,7 +78,14 @@ impl<SP: SessionParameters> Debug for ScalarFunction<SP> {
 pub(crate) enum MappingFunction<SP: SessionParameters> {
     /// `mf-inf`
     Infallible(ErasedMappingFn<SP, NonAdversarialError>),
-    /// `mf-a`: a failure is blamed on the party whose entry is being computed.
+    /// `mf-a` with arguments of class `prov` or stronger: a failure is blamed on the party
+    /// whose entry is being computed, and the evidence can be produced by tracing the arguments back
+    /// to that party's messages.
+    ///
+    /// The class only exists at the type level, so the constructor records it by choosing this variant.
+    Provable(ErasedMappingFn<SP, MaybeAttributableError<SenderError>>),
+    /// `mf-a` with arguments of class `att`: a failure is blamed on the party
+    /// whose entry is being computed, but no evidence can be produced.
     Attributable(ErasedMappingFn<SP, MaybeAttributableError<SenderError>>),
     /// `mf-u`
     Unattributable(ErasedMappingFn<SP, UnattributableFailure>),
@@ -88,6 +95,7 @@ impl<SP: SessionParameters> Debug for MappingFunction<SP> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let kind = match self {
             Self::Infallible(_) => "mf-inf",
+            Self::Provable(_) => "mf-a (provable)",
             Self::Attributable(_) => "mf-a",
             Self::Unattributable(_) => "mf-u",
         };

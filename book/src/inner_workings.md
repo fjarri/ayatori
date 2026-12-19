@@ -41,10 +41,6 @@ Also, providing an explicit name for every node would make the code very noisy.
 - keep the slot names human-readable and traceable back to the nodes for debugging purposes (if that was not a requirement, we could just use UUIDs);
 - make name clashes impossible, as long as all the names (labels) explicitly provided by the user when writing the protocol are distinct.
 
-<!--
-TODO (#43): when it is fixed, the name clashes will be impossible, since the uniqueness of explicitly provided labels will be checked in runtime.
--->
-
 This is done via storage name tags, assisted by type restrictions in the Rust API (like making it impossible to use a message channel more than once) that minimize the number of names the user has to keep distinct.
 
 ### Explicit names
@@ -107,7 +103,8 @@ The guarantee is: **if all the explicit names listed above are distinct within a
 - `collected` contains the full slot name of its argument, so different mappings collected into scalars never clash; collecting the same mapping twice requires a disambiguator.
 - Nested protocols are separated by their prefixes, so the requirement only applies within a single `ComposableProtocol::build`.
 
-The requirement itself (distinct user-provided names) is not checked at the moment; see issue #43.
+The requirement itself is checked when the graph is turned into rules: if two different nodes end up with the same slot, or two outgoing (or two incoming) messages have the same label, building the session fails.
+The only exception is protocol input leaves: several nodes standing for the same input share its slot.
 
 ### Nested protocols
 
@@ -302,8 +299,6 @@ received-forward|L_forwarded:   prov[m]  = deserialize-and-check-forwarded(trans
 - `deserialize-and-check-forwarded` is an `mf-a` function similar to `deserialize-and-check` (with `is_direct=true`), but working with a map `forwarder -> signed value` instead of a single signed value.
   The result `m[c][b]` is "what `c` sent to `b`, as reported by `b`".
 
-
-<!-- TODO: forking need to be fixed to return exactly one value, not Both (to agree with the formalism section) -->
 
 <!-- TODO: `DuplicateMessagesError` is created with the stored value's message ID in both `first` and `second` (`session.rs`, `try_add_verified_value`), so the user never learns the ID of the new message. -->
 

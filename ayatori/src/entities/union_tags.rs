@@ -115,7 +115,7 @@ impl AnyTagRef<'_> {
     }
 }
 
-#[derive(displaydoc::Display, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(displaydoc::Display, Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub(crate) enum AnyTag {
     #[displaydoc("{0}")]
     Scalar(ScalarTag),

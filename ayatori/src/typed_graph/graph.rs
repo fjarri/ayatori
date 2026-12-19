@@ -185,6 +185,8 @@ pub(crate) enum NodeKind<SP: SessionParameters> {
     /// `collect(m, Q) -> s`
     Collect {
         arg: NodeRef<SP>,
+        /// Distinguishes the slots of several `collect` nodes with the same argument.
+        disambiguator: Option<String>,
         group: Box<dyn PartyGroup<SP::Verifier>>,
     },
     /// `send-broadcast-message(L, s, P) -> sent`

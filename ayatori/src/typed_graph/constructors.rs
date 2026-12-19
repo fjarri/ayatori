@@ -338,7 +338,7 @@ where
         + Sync
         + for<'a> Fn(&'a SP::Verifier, Refs<'a, SP, A::Types>) -> Result<R, MaybeAttributableError<SenderError>>,
 {
-    let function = MappingFunction::Attributable(erase_mapping_fn::<SP, A::Types, _, _, _>(function));
+    let function = MappingFunction::Provable(erase_mapping_fn::<SP, A::Types, _, _, _>(function));
     Node::new(compute_mapping(name, args.nodes(), function))
 }
 
@@ -403,7 +403,7 @@ where
 {
     let arg = values.node.node.clone();
     let name = format!("collected|{}", arg.node().name);
-    collect_impl(name, arg, group)
+    collect_impl(name, None, arg, group)
 }
 
 /// Same as [`collect`], but with a disambiguator added to the slot name.
@@ -422,11 +422,12 @@ where
 {
     let arg = values.node.node.clone();
     let name = format!("collected|{}({disambiguator})", arg.node().name);
-    collect_impl(name, arg, group)
+    collect_impl(name, Some(disambiguator.into()), arg, group)
 }
 
 fn collect_impl<SP, C, T>(
     name: String,
+    disambiguator: Option<String>,
     arg: NodeRef<SP>,
     group: &impl PartyGroup<SP::Verifier>,
 ) -> Node<C, Scalar<SP, T>>
@@ -438,6 +439,7 @@ where
         name,
         NodeKind::Collect {
             arg,
+            disambiguator,
             group: group.clone_box(),
         },
     ))

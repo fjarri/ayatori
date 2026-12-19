@@ -1,8 +1,8 @@
 //! The user-facing graph node types described in `book/src/formalism.md`.
 //!
 //! Scalar, mapping, forwardable and `sent` nodes, with the failure class of every node tracked at compile time.
-//! Only the types, constructors and conversions are here; the graph processing still uses
-//! [`graph_representation`](crate::graph_representation), and will be switched over to this module.
+//! Only the types, constructors, conversions and traversals are here; the graph is turned into rules
+//! by [`flat_representation`](crate::flat_representation).
 //!
 //! Exported as [`protocol_author_api::typed_graph`](crate::protocol_author_api::typed_graph).
 
@@ -18,6 +18,7 @@ mod nodes;
 mod sealed;
 #[cfg(all(test, feature = "dev"))]
 mod tests;
+mod traversal;
 
 pub use args::{FnArg, FnArgs, MappingFn, ScalarFn};
 pub use classes::{Att, Class, Collected, Fail, Opq, Prov, Pub, Unatt, WeakensTo, Weakest, WithDependency};
@@ -34,4 +35,9 @@ pub use messages::{
     BroadcastMessageIn, BroadcastMessageOut, DirectMessageIn, DirectMessageOut, ForwardedMessageIn,
     ForwardedMessageOut, MessageValue, broadcast_message, direct_message, forwarded_message,
 };
+// Used by the graph processing.
+pub(crate) use erased::{MappingFunction, ScalarFunction};
+pub(crate) use graph::{NodeKind, NodeRef, Shape, Side};
+pub(crate) use traversal::{Edges, check_satisfiable, leaves_first, roots_first};
+
 pub use nodes::{DependencyNode, Dependent, Fork, ForkOutputs, Forwardable, Mapping, Node, Rng, Scalar, Sent};

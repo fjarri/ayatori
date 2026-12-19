@@ -8,12 +8,8 @@ use core::fmt::{self, Display};
 use itertools::Itertools;
 
 use crate::{
-    entities::{AnyTagRef, MappingTag, PartyGroup, ScalarTag, ThresholdGroup},
-    graph_representation::{
-        Collect, ComputeMapping, ComputeMappingKind, ComputeScalar, Dependency, DeserializeAndCheck, MergeScalars,
-        SendAll, SendBC, SendDM, SerializeAndSignBC, SerializeAndSignDM,
-    },
-    traits::{PartyId, SessionParameters},
+    entities::{MappingTag, PartyGroup, ScalarTag},
+    traits::PartyId,
 };
 
 #[derive(Debug, Clone)]
@@ -31,69 +27,18 @@ pub(crate) enum ScalarCondition {
 }
 
 impl ScalarCondition {
-    pub fn from_compute_scalar<SP: SessionParameters>(node: &ComputeScalar<SP>) -> Self {
-        let mut all_of = BTreeSet::new();
-        for arg in node.args.values() {
-            all_of.insert(arg.store_in().to_owned());
-        }
-        Self::And(all_of)
+    /// Satisfied when all of the given scalars are ready.
+    pub fn all_of(tags: impl IntoIterator<Item = ScalarTag>) -> Self {
+        Self::And(tags.into_iter().collect())
     }
 
-    pub fn from_broadcast_message<SP: SessionParameters>(node: &SendBC<SP>) -> Self {
-        Self::And(BTreeSet::from([ScalarTag::LocalSigned(
-            node.data.as_ref().store_in.clone(),
-        )]))
-    }
-
-    pub fn from_merged_scalar<SP: SessionParameters>(node: &MergeScalars<SP>) -> Self {
-        Self::Or(Some(Either {
-            left: node.left.store_in().to_owned(),
-            right: node.right.store_in().to_owned(),
-        }))
+    /// Satisfied when either of the given scalars is ready.
+    pub fn either(left: ScalarTag, right: ScalarTag) -> Self {
+        Self::Or(Some(Either { left, right }))
     }
 
     pub fn empty() -> Self {
         Self::And(BTreeSet::new())
-    }
-
-    pub fn from_compute_mapping<SP: SessionParameters>(node: &ComputeMapping<SP>) -> Self {
-        let mut all_of = BTreeSet::new();
-        for arg in node.args.values() {
-            if let AnyTagRef::Scalar(tag) = arg.store_in() {
-                all_of.insert(tag.to_owned());
-            }
-        }
-        match &node.kind {
-            ComputeMappingKind::Simple { .. } | ComputeMappingKind::ThirdPartyAttributable { .. } => {}
-            ComputeMappingKind::WithReveal { verification_args, .. } => {
-                for arg in verification_args.values() {
-                    if let AnyTagRef::Scalar(tag) = arg.store_in() {
-                        all_of.insert(tag.to_owned());
-                    }
-                }
-            }
-        }
-        Self::And(all_of)
-    }
-
-    pub fn from_serialize_and_sign_bc<SP: SessionParameters>(node: &SerializeAndSignBC<SP>) -> Self {
-        Self::And(BTreeSet::from([node.data.store_in().to_owned()]))
-    }
-
-    pub fn from_serialize_and_sign_dm<SP: SessionParameters>(node: &SerializeAndSignDM<SP>) -> Self {
-        if let AnyTagRef::Scalar(tag) = node.data.store_in() {
-            Self::And(BTreeSet::from([tag.to_owned()]))
-        } else {
-            Self::And(BTreeSet::new())
-        }
-    }
-
-    pub fn from_dependencies<SP: SessionParameters>(nodes: &[Dependency<SP>]) -> Self {
-        let mut all_of = BTreeSet::new();
-        for arg in nodes {
-            all_of.insert(arg.store_in().to_owned());
-        }
-        Self::And(all_of)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -120,47 +65,10 @@ pub(crate) struct ElementCondition {
 }
 
 impl ElementCondition {
-    pub fn from_compute_mapping<SP: SessionParameters>(node: &ComputeMapping<SP>) -> Self {
-        let mut all_of = BTreeSet::new();
-        for arg in node.args.values() {
-            if let AnyTagRef::Mapping(tag) = arg.store_in() {
-                all_of.insert(tag.to_owned());
-            }
-        }
-        match &node.kind {
-            ComputeMappingKind::Simple { .. } | ComputeMappingKind::ThirdPartyAttributable { .. } => {}
-            ComputeMappingKind::WithReveal { verification_args, .. } => {
-                for arg in verification_args.values() {
-                    if let AnyTagRef::Mapping(tag) = arg.store_in() {
-                        all_of.insert(tag.to_owned());
-                    }
-                }
-            }
-        }
-        Self { all_of }
-    }
-
-    pub fn from_serialize_and_sign<SP: SessionParameters>(node: &SerializeAndSignDM<SP>) -> Self {
-        if let AnyTagRef::Mapping(tag) = node.data.store_in() {
-            Self {
-                all_of: BTreeSet::from([tag.to_owned()]),
-            }
-        } else {
-            Self {
-                all_of: BTreeSet::new(),
-            }
-        }
-    }
-
-    pub fn from_deserialize_and_check<SP: SessionParameters>(node: &DeserializeAndCheck<SP>) -> Self {
+    /// Satisfied for an ID when the entries with that ID of all the given mappings are ready.
+    pub fn all_of(tags: impl IntoIterator<Item = MappingTag>) -> Self {
         Self {
-            all_of: BTreeSet::from([node.data.as_ref().store_in.clone().into()]),
-        }
-    }
-
-    pub fn from_direct_message<SP: SessionParameters>(node: &SendDM<SP>) -> Self {
-        Self {
-            all_of: BTreeSet::from([node.data.as_ref().store_in.clone().into()]),
+            all_of: tags.into_iter().collect(),
         }
     }
 }
@@ -172,18 +80,9 @@ pub(crate) struct QuorumCondition<Id: PartyId> {
 }
 
 impl<Id: PartyId> QuorumCondition<Id> {
-    pub fn from_collect<SP: SessionParameters<Verifier = Id>>(node: &Collect<SP>) -> Self {
-        Self {
-            tag: node.values.store_in().to_owned(),
-            group: node.group.clone_box(),
-        }
-    }
-
-    pub fn from_send_all<SP: SessionParameters<Verifier = Id>>(node: &SendAll<SP>) -> Self {
-        Self {
-            tag: node.values.as_ref().store_in.clone().into(),
-            group: Box::new(ThresholdGroup::new(&node.destinations)),
-        }
+    /// Satisfied when the IDs of the ready entries of the mapping form a quorum of `group`.
+    pub fn new(tag: MappingTag, group: Box<dyn PartyGroup<Id>>) -> Self {
+        Self { tag, group }
     }
 
     pub fn is_satisfiable(&self, banned_ids: &BTreeSet<Id>) -> bool {
