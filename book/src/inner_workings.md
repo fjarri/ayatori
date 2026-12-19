@@ -47,12 +47,12 @@ This is done via storage name tags, assisted by type restrictions in the Rust AP
 
 An explicit name needs to be provided for:
 
-- nodes executing user-supplied `sf`, `mf` and `fork` functions (a fork takes three names: one for the function itself, and one for each of its outputs), as well as the helper nodes built on them (`constant`, `scalar_alias`, `mapping_alias`);
+- nodes executing user-supplied `sf`, `mf` and `fork` functions (a fork takes three names: one for the function itself, and one for each of its outputs);
+- protocol inputs (`public_input`, `secret_input`);
 - message channels (the label `L`, which is used both for the storage slots and in the message metadata);
 - `collect` nodes, but only if the same mapping is collected more than once (`collect_into(disambiguator, ...)`);
-- nested protocol calls (`call_protocol(prefix, ...)`, see [Nested protocols](#nested-protocols)).
+- nested protocols (`with_prefix(prefix, ...)`, see [Nested protocols](#nested-protocols)).
 
-Protocol arguments are named by the protocol's signature.
 Everything else is derived automatically from these names.
 
 ### Tags
@@ -101,15 +101,18 @@ The guarantee is: **if all the explicit names listed above are distinct within a
 - Slots derived from the same name differ by their tags.
 - A message channel half can only be used once (enforced by the type system), so a label produces at most one set of send slots and one set of receive slots.
 - `collected` contains the full slot name of its argument, so different mappings collected into scalars never clash; collecting the same mapping twice requires a disambiguator.
-- Nested protocols are separated by their prefixes, so the requirement only applies within a single `ComposableProtocol::build`.
+- Nested protocols are separated by their prefixes, so the requirement only applies within a single `with_prefix` call (or the top level of `Protocol::build`).
 
 The requirement itself is checked when the graph is turned into rules: if two different nodes end up with the same slot, or two outgoing (or two incoming) messages have the same label, building the session fails.
-The only exception is protocol input leaves: several nodes standing for the same input share its slot.
+The only exception is secret input leaves (and the RNG): several nodes standing for the same input share its slot.
+Public inputs carry their values, given when the graph is built, so two public inputs with the same name are rejected.
 
 ### Nested protocols
 
-`call_protocol(prefix, ...)` builds the nested protocol's graph, adds `prefix` to the full name of every node in it (including message labels, so `L` becomes `prefix/L` in the metadata of the messages it sends and expects), and substitutes the nested protocol's `arg(...)` nodes with the nodes passed by the caller.
-So two calls of the same protocol with different prefixes never clash, and neither do their messages.
+A nested protocol is just a function building a part of the graph from the nodes passed to it.
+`with_prefix(prefix, || ...)` calls it and adds `prefix` to the full name of every node created during the call (including message labels, so `L` becomes `prefix/L` in the metadata of the messages it sends and expects); the nodes created before the call, such as the arguments, are not affected.
+So two calls of the same function with different prefixes never clash, and neither do their messages.
+The secret inputs created inside get prefixed too, so the protocol has to provide them under the full name (`prefix/name`).
 
 
 ## Randomness
@@ -119,20 +122,20 @@ This silently assumes that every function using it (including every call of a ma
 An ordinary scalar node does not behave like that: it has one value, stored in its slot once and passed by reference to every function that uses it.
 Several functions sharing one RNG state would need mutable access to it, which would force them to run one after another and make the results depend on the order in which they run.
 
-So in code the RNG is a separate node type, `Rng`, passed to the protocol's `build()` together with the other inputs.
+So in code the RNG is a separate node type, `Rng`, created with `secret_rng()`.
 For the purposes of provability propagation it is a regular `opq[s]` leaf (it has the class `Opq`, opaque), and it can be used as an argument of any function that accepts `opq` (or weaker) arguments.
 What differs is its value:
 
-- the RNG node's slot holds an **RNG source**, created from the RNG the user passes to the session;
+- the RNG node's slot holds an **RNG source**, a random seed created from the RNG the user passes to `Session::new`;
 - whenever a function that takes the RNG as an argument is called, a fresh RNG is derived from the source for that particular call, and passed to the function by value (`SP::Rng`, not `&SP::Rng`).
 
 That is, the RNG is a scalar node that does not have the same value on every use; its value is generated anew on every function call.
 
 The RNG for a call is derived deterministically from the source and the identity of the call: the slot name of the node being computed (and, for a mapping function, the ID of the entry being computed).
+The seed of the new RNG (`SP::Rng: SeedableRng`) is the hash (with `SP::Digest`) of the source seed and the identity of the call.
 This gives every call an independent stream regardless of how the calls are scheduled, and makes a whole session reproducible from a single seed in development settings.
+The randomness used for signing messages is derived the same way (with the slot of the signed value as the identity), so the session does not need an RNG after it is created, and every computation can be executed on any thread without access to shared state.
 Since nothing built on an `opq` node can lead to a provable failure, evidence verification never needs to recompute a value derived from the RNG, so this reproducibility is only a convenience for development, not a security requirement.
-
-<!-- TODO: the derivation requires something like `SP::Rng: SeedableRng`, and a hash/KDF to derive child seeds. -->
 
 Because of the different value semantics, the RNG node is restricted compared to other scalar nodes:
 
@@ -247,7 +250,7 @@ where `is_direct` is a boolean parameter fixed at build time, declaring whether 
 A third party verifying the evidence of a provable failure needs only the session ID and the public data:
 
 - for conflicting values: both signatures are correct, both values are signed by the accused party, have the same label and the same session ID, and different payloads;
-- for a failure of an `mf-a` function (including `deserialize-and-check`): the signed values are correct, signed by the accused party, and belong to the session; then the verifier rebuilds the part of the graph between the `signed-remote` leaves and the failed node, runs it on the signed values, and checks that it fails.
+- for a failure of an `mf-a` function (including `deserialize-and-check`): the signed values are correct, signed by the accused party, and belong to the session; then the verifier builds the graph for the party that reported the failure, takes the part of it the failed node is computed from (its arguments, recursively, ignoring dependencies, which only affect *when* something is computed), runs it on the signed values and the public inputs, and checks that the failed node fails for the accused party.
 
 
 ## Forwarding

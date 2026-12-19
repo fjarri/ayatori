@@ -9,7 +9,10 @@
 //! - sending a node of class `C` gives a `sent` node of class `fail(C)` (see [`Fail`]);
 //! - all receive nodes are `prov`.
 
-use alloc::{collections::BTreeSet, format};
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    format,
+};
 use core::marker::PhantomData;
 
 use derive_where::derive_where;
@@ -17,7 +20,6 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     classes::{Fail, Prov},
-    constructors::Collection,
     entities::{Erasable, PartyGroup, SessionParameters},
     graph::{Label, NodeKind},
     nodes::{Forwardable, Mapping, Node, Scalar, Sent},
@@ -195,11 +197,11 @@ pub fn forwarded_message<SP: SessionParameters, T: MessageValue>(
 ) -> (ForwardedMessageOut<SP, T>, ForwardedMessageIn<SP, T>) {
     (
         ForwardedMessageOut {
-            label: Label::new::<Collection<SP, T>>(label),
+            label: Label::new::<BTreeMap<SP::Verifier, T>>(label),
             phantom: PhantomData,
         },
         ForwardedMessageIn {
-            label: Label::new::<Collection<SP, T>>(label),
+            label: Label::new::<BTreeMap<SP::Verifier, T>>(label),
             phantom: PhantomData,
         },
     )
@@ -253,7 +255,7 @@ impl<SP: SessionParameters, T: MessageValue> ForwardedMessageIn<SP, T> {
         original_label: &str,
         senders: &BTreeSet<SP::Verifier>,
         forwarders: &impl PartyGroup<SP::Verifier>,
-    ) -> Node<Prov, Mapping<SP, Collection<SP, T>>> {
+    ) -> Node<Prov, Mapping<SP, BTreeMap<SP::Verifier, T>>> {
         Node::new(Mapping::new(
             format!("received-forward|{}", self.label),
             NodeKind::ReceiveForwarded {

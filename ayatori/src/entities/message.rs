@@ -177,6 +177,7 @@ impl<SP: SessionParameters> SignedValue<SP> {
 }
 
 /// A signed hash of the value and metadata.
+#[expect(dead_code, reason = "will be used for forwarding (Phase E)")]
 #[derive_where::derive_where(Debug, Clone, Serialize, Deserialize)]
 pub struct SignedHash<SP: SessionParameters> {
     signature: SP::Signature,
@@ -186,6 +187,7 @@ pub struct SignedHash<SP: SessionParameters> {
     hash: digest::Output<SP::Digest>,
 }
 
+#[expect(dead_code, reason = "will be used for forwarding (Phase E)")]
 impl<SP: SessionParameters> SignedHash<SP> {
     /// The party that signed the value.
     pub fn source(&self) -> &SP::Verifier {
@@ -244,6 +246,7 @@ impl<SP: SessionParameters> VerifiedValue<SP> {
     }
 
     /// Returns `true` if the hash in `other` is equal to the hash of this value.
+    #[expect(dead_code, reason = "will be used for forwarding (Phase E)")]
     pub fn payload_hash_matches(&self, other: &SignedHash<SP>) -> bool {
         let value_hash = hash_serialized_value::<SP::Digest>(&self.value);
         value_hash == other.hash
@@ -261,6 +264,7 @@ impl<SP: SessionParameters> VerifiedValue<SP> {
 
     /// Turns this into a signed hash (essentially replacing the actual value with its hash,
     /// keeping the metadata intact).
+    #[expect(dead_code, reason = "will be used for forwarding (Phase E)")]
     pub fn to_signed_hash(&self) -> SignedHash<SP> {
         let value_hash = hash_serialized_value::<SP::Digest>(&self.value);
         SignedHash {

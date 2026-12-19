@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     errors::UnionCastError,
-    union_tags::{AnyTag, AnyTagRef, MappingTag, MappingTagRef, ScalarTag, ScalarTagRef},
+    union_tags::{AnyTag, MappingTag, ScalarTag},
 };
 
 #[cfg(feature = "dev")]
@@ -33,6 +33,14 @@ impl FullName {
         }
     }
 
+    /// Creates a name with the given prefixes (outermost first).
+    pub(crate) fn from_parts(prefix: &[String], name: &str) -> Self {
+        Self {
+            prefix: prefix.to_vec(),
+            name: name.to_string(),
+        }
+    }
+
     /// Creates a new name with optional prefixes (to recreate the names generated for nested protocols).
     ///
     /// The name of the tag is the last element of `prefix_and_name`,
@@ -44,15 +52,6 @@ impl FullName {
             .pop()
             .ok_or_else(|| RuntimeError::new("The name must have at least one element"))?;
         Ok(Self { prefix: names, name })
-    }
-
-    pub(crate) fn with_added_prefix(self, prefix: &str) -> Self {
-        let mut full_prefix = self.prefix;
-        full_prefix.push(prefix.to_string());
-        Self {
-            prefix: full_prefix,
-            name: self.name,
-        }
     }
 }
 
@@ -69,18 +68,12 @@ macro_rules! define_tag_type {
     (
         $(#[$meta:meta])*
         $display:literal
-        $type_name:ident, $anytag_variant:ident($category:ident/$category_ref:ident :: $category_variant:ident)
-        $(, $new:ident)?
+        $type_name:ident, $anytag_variant:ident($category:ident :: $category_variant:ident)
+        $(, $ctor:ident)*
     ) => {
         $(#[$meta])*
         #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
         pub(crate) struct $type_name(FullName);
-
-        impl $type_name {
-            pub fn with_added_prefix(self, prefix: &str) -> Self {
-                Self(self.0.with_added_prefix(prefix))
-            }
-        }
 
         impl From<$type_name> for $category {
             fn from(source: $type_name) -> Self {
@@ -111,28 +104,16 @@ macro_rules! define_tag_type {
             }
         }
 
-        impl<'a> From<&'a $type_name> for $category_ref<'a> {
-            fn from(source: &'a $type_name) -> Self {
-                Self::$category_variant(source)
-            }
-        }
-
-        impl<'a> From<&'a $type_name> for AnyTagRef<'a> {
-            fn from(source: &'a $type_name) -> Self {
-                Self::$anytag_variant($category_ref::from(source))
-            }
-        }
-
         impl Display for $type_name {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> Result<(), fmt::Error> {
                 write!(f, $display, self.0)
             }
         }
 
-        define_tag_type!(@maybe_new $type_name $(, $new)?);
+        $(define_tag_type!(@ctor $type_name, $ctor);)*
     };
 
-    (@maybe_new $type_name:ident, new) => {
+    (@ctor $type_name:ident, new) => {
         impl $type_name {
             pub fn new(name: &str) -> Self {
                 Self(FullName::new(name))
@@ -140,7 +121,13 @@ macro_rules! define_tag_type {
         }
     };
 
-    (@maybe_new $type_name:ident) => {};
+    (@ctor $type_name:ident, from_full_name) => {
+        impl $type_name {
+            pub(crate) fn from_full_name(full_name: FullName) -> Self {
+                Self(full_name)
+            }
+        }
+    };
 }
 
 define_tag_type!(
@@ -149,19 +136,19 @@ define_tag_type!(
     /// The name of the tag will come from what the user provided when creating the node.
     /// The contents are of some user type.
     "{0}"
-    ComputedScalarTag, Scalar(ScalarTag/ScalarTagRef::Computed), new
+    ComputedScalarTag, Scalar(ScalarTag::Computed), from_full_name
 );
 
 define_tag_type!(
     /// Two merged scalar values; can contain either one or both of them.
     "merged({0})"
-    MergedScalarTag, Scalar(ScalarTag/ScalarTagRef::Merged), new
+    MergedScalarTag, Scalar(ScalarTag::Merged), new
 );
 
 define_tag_type!(
     /// Scalar argument to a protocol.
     "arg({0})"
-    ScalarArgumentTag, Scalar(ScalarTag/ScalarTagRef::Argument), new
+    ScalarArgumentTag, Scalar(ScalarTag::Argument), new, from_full_name
 );
 
 define_tag_type!(
@@ -170,7 +157,7 @@ define_tag_type!(
     /// The name of the tag will come from what the user provided when creating the node.
     /// The contents are of some user type.
     "{0}"
-    ComputedMappingTag, Mapping(MappingTag/MappingTagRef::Computed), new
+    ComputedMappingTag, Mapping(MappingTag::Computed), from_full_name
 );
 
 define_tag_type!(
@@ -178,7 +165,7 @@ define_tag_type!(
     /// The name of the tag will come from the protocol message name.
     /// The contents of the value are `()`.
     "sent-bc({0})"
-    SentBCTag, Scalar(ScalarTag/ScalarTagRef::Sent)
+    SentBCTag, Scalar(ScalarTag::Sent)
 );
 
 define_tag_type!(
@@ -186,7 +173,7 @@ define_tag_type!(
     /// The name of the tag will come from the protocol message name.
     /// The contents of the value are `()`.
     "sent-dm({0})"
-    SentDMTag, Mapping(MappingTag/MappingTagRef::Sent)
+    SentDMTag, Mapping(MappingTag::Sent)
 );
 
 define_tag_type!(
@@ -194,14 +181,14 @@ define_tag_type!(
     /// The name of the tag will come from the protocol message name.
     /// The contents are of some user type.
     "received({0})"
-    ReceivedTag, Mapping(MappingTag/MappingTagRef::Received)
+    ReceivedTag, Mapping(MappingTag::Received)
 );
 
 define_tag_type!(
     /// A value collected from results of sent messages.
     /// The contents are not supposed to be actually used.
     "sent-all({0})"
-    SentAllTag, Scalar(ScalarTag/ScalarTagRef::SentAll)
+    SentAllTag, Scalar(ScalarTag::SentAll)
 );
 
 define_tag_type!(
@@ -209,7 +196,7 @@ define_tag_type!(
     /// The name of the tag will come from the protocol message name.
     /// The contents are `SignedValue`.
     "signed-bc-local({0})"
-    LocalSignedBCTag, Scalar(ScalarTag/ScalarTagRef::LocalSigned), new
+    LocalSignedBCTag, Scalar(ScalarTag::LocalSigned), from_full_name
 );
 
 define_tag_type!(
@@ -217,7 +204,7 @@ define_tag_type!(
     /// The name of the tag will come from the protocol message name.
     /// The contents are `SignedValue`.
     "signed-dm-local({0})"
-    LocalSignedDMTag, Mapping(MappingTag/MappingTagRef::LocalSigned), new
+    LocalSignedDMTag, Mapping(MappingTag::LocalSigned), from_full_name
 );
 
 define_tag_type!(
@@ -225,22 +212,8 @@ define_tag_type!(
     /// The name of the tag will come from the protocol message name.
     /// The contents are `SignedValue`.
     "signed-remote({0})"
-    RemoteSignedTag, Mapping(MappingTag/MappingTagRef::RemoteSigned), new
+    RemoteSignedTag, Mapping(MappingTag::RemoteSigned), from_full_name
 );
-
-impl ComputedScalarTag {
-    #[cfg(feature = "dev")]
-    pub fn new_with_full_name(full_name: FullName) -> Self {
-        Self(full_name)
-    }
-}
-
-impl ComputedMappingTag {
-    #[cfg(feature = "dev")]
-    pub fn new_with_full_name(full_name: FullName) -> Self {
-        Self(full_name)
-    }
-}
 
 impl SentDMTag {
     pub fn to_sent_all(&self) -> SentAllTag {
@@ -249,22 +222,12 @@ impl SentDMTag {
 }
 
 impl LocalSignedBCTag {
-    #[cfg(feature = "dev")]
-    pub fn new_with_full_name(full_name: FullName) -> Self {
-        Self(full_name)
-    }
-
     pub fn to_broadcast_message_sent(&self) -> SentBCTag {
         SentBCTag(self.0.clone())
     }
 }
 
 impl LocalSignedDMTag {
-    #[cfg(feature = "dev")]
-    pub fn new_with_full_name(full_name: FullName) -> Self {
-        Self(full_name)
-    }
-
     pub fn to_direct_message_sent(&self) -> SentDMTag {
         SentDMTag(self.0.clone())
     }
@@ -304,13 +267,6 @@ impl CollectedTag {
             disambiguator: disambiguator.map(String::from),
         }
     }
-
-    pub fn with_added_prefix(self, prefix: &str) -> Self {
-        Self {
-            collected_from: self.collected_from.with_added_prefix(prefix),
-            disambiguator: self.disambiguator,
-        }
-    }
 }
 
 impl From<CollectedTag> for ScalarTag {
@@ -322,17 +278,5 @@ impl From<CollectedTag> for ScalarTag {
 impl From<CollectedTag> for AnyTag {
     fn from(source: CollectedTag) -> Self {
         Self::Scalar(ScalarTag::from(source))
-    }
-}
-
-impl<'a> From<&'a CollectedTag> for ScalarTagRef<'a> {
-    fn from(source: &'a CollectedTag) -> Self {
-        Self::Collected(source)
-    }
-}
-
-impl<'a> From<&'a CollectedTag> for AnyTagRef<'a> {
-    fn from(source: &'a CollectedTag) -> Self {
-        Self::Scalar(ScalarTagRef::from(source))
     }
 }

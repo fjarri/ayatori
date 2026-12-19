@@ -4,7 +4,7 @@
 //!
 //! ```
 //! use ayatori::protocol_author_api::{RuntimeError, SessionParameters};
-//! use ayatori::protocol_author_api::typed_graph::*;
+//! use ayatori::protocol_author_api::*;
 //!
 //! fn pv_dep<SP: SessionParameters>(x: &Node<Pub, Scalar<SP, u64>>) -> Node<Prov, Scalar<SP, u64>> {
 //!     compute_scalar_provable("pv_dep", x, |x| Ok(*x))
@@ -21,7 +21,7 @@
 //! }
 //!
 //! fn graph<SP: SessionParameters>() -> Result<(), RuntimeError> {
-//!     let x = public_input::<SP, u64>("x");
+//!     let x = public_input::<SP, u64>("x", 0);
 //!     let _ = helper("helper", (&x, &x), |(a, b)| Ok(*a + *b));
 //!     let i = compute_scalar_public("i", &x, |x| Ok(*x));
 //!     let a = compute_scalar_attributable("a", (&x, &i), |(x, i)| Ok(*x + *i));
@@ -57,10 +57,10 @@
 //!
 //! ```compile_fail
 //! use ayatori::protocol_author_api::SessionParameters;
-//! use ayatori::protocol_author_api::typed_graph::*;
+//! use ayatori::protocol_author_api::*;
 //!
 //! fn graph<SP: SessionParameters>() {
-//!     let x = public_input::<SP, u64>("x").weaken_to::<Unatt>();
+//!     let x = public_input::<SP, u64>("x", 0).weaken_to::<Unatt>();
 //!     let _ = compute_scalar_public("i", &x, |x| Ok(*x));
 //! }
 //! ```
@@ -69,10 +69,10 @@
 //!
 //! ```compile_fail
 //! use ayatori::protocol_author_api::SessionParameters;
-//! use ayatori::protocol_author_api::typed_graph::*;
+//! use ayatori::protocol_author_api::*;
 //!
 //! fn graph<SP: SessionParameters>() {
-//!     let x = public_input::<SP, u64>("x").weaken_to::<Att>();
+//!     let x = public_input::<SP, u64>("x", 0).weaken_to::<Att>();
 //!     let _ = compute_scalar_public("i", &x, |x| Ok(*x));
 //! }
 //! ```
@@ -81,10 +81,10 @@
 //!
 //! ```compile_fail
 //! use ayatori::protocol_author_api::SessionParameters;
-//! use ayatori::protocol_author_api::typed_graph::*;
+//! use ayatori::protocol_author_api::*;
 //!
 //! fn graph<SP: SessionParameters>() {
-//!     let x = public_input::<SP, u64>("x");
+//!     let x = public_input::<SP, u64>("x", 0);
 //!     let u = compute_scalar_unattributable("u", &x, |x| Ok(*x));
 //!     let _ = compute_scalar_attributable("a", (&x, &u), |(x, u)| Ok(*x + *u));
 //! }
@@ -94,10 +94,10 @@
 //!
 //! ```compile_fail
 //! use ayatori::protocol_author_api::SessionParameters;
-//! use ayatori::protocol_author_api::typed_graph::*;
+//! use ayatori::protocol_author_api::*;
 //!
 //! fn graph<SP: SessionParameters>() {
-//!     let x = public_input::<SP, u64>("x").weaken_to::<Unatt>();
+//!     let x = public_input::<SP, u64>("x", 0).weaken_to::<Unatt>();
 //!     let _ = x.weaken_to::<Pub>();
 //! }
 //! ```
@@ -106,10 +106,10 @@
 //!
 //! ```compile_fail
 //! use ayatori::protocol_author_api::SessionParameters;
-//! use ayatori::protocol_author_api::typed_graph::*;
+//! use ayatori::protocol_author_api::*;
 //!
 //! fn graph<SP: SessionParameters>() {
-//!     let x = public_input::<SP, u64>("x");
+//!     let x = public_input::<SP, u64>("x", 0);
 //!     let u = compute_scalar_unattributable("u", &x, |x| Ok(*x));
 //!     let _: Node<Pub, _> = x.when(&u).unwrap();
 //! }
@@ -119,10 +119,10 @@
 //!
 //! ```compile_fail
 //! use ayatori::protocol_author_api::SessionParameters;
-//! use ayatori::protocol_author_api::typed_graph::*;
+//! use ayatori::protocol_author_api::*;
 //!
 //! fn graph<SP: SessionParameters>() {
-//!     let x = public_input::<SP, u64>("x");
+//!     let x = public_input::<SP, u64>("x", 0);
 //!     let _ = compute_scalar_public("i", &x, |x: &u32| Ok(*x));
 //! }
 //! ```
@@ -131,10 +131,10 @@
 //!
 //! ```compile_fail
 //! use ayatori::protocol_author_api::SessionParameters;
-//! use ayatori::protocol_author_api::typed_graph::*;
+//! use ayatori::protocol_author_api::*;
 //!
 //! fn graph<SP: SessionParameters>() {
-//!     let x = public_input::<SP, u64>("x");
+//!     let x = public_input::<SP, u64>("x", 0);
 //!     let _: Node<Pub, Scalar<SP, u32>> = compute_scalar_public("i", &x, |x| Ok(*x));
 //! }
 //! ```
@@ -142,7 +142,7 @@
 //! Defining a new class (the class traits are sealed):
 //!
 //! ```compile_fail
-//! use ayatori::protocol_author_api::typed_graph::*;
+//! use ayatori::protocol_author_api::*;
 //!
 //! struct Mine;
 //! impl Class for Mine {}
@@ -151,7 +151,7 @@
 //! Extending the class order with a user type (allowed by the orphan rules, rejected by sealing):
 //!
 //! ```compile_fail
-//! use ayatori::protocol_author_api::typed_graph::*;
+//! use ayatori::protocol_author_api::*;
 //!
 //! struct Mine;
 //! impl WeakensTo<Mine> for Unatt {}
@@ -161,7 +161,7 @@
 //!
 //! ```compile_fail
 //! use ayatori::protocol_author_api::SessionParameters;
-//! use ayatori::protocol_author_api::typed_graph::*;
+//! use ayatori::protocol_author_api::*;
 //!
 //! struct Laundered<SP: SessionParameters>(Node<Unatt, Scalar<SP, u64>>);
 //!
@@ -174,7 +174,7 @@
 //!
 //! ```compile_fail
 //! use ayatori::protocol_author_api::SessionParameters;
-//! use ayatori::protocol_author_api::typed_graph::*;
+//! use ayatori::protocol_author_api::*;
 //!
 //! struct Mine;
 //!
@@ -187,7 +187,7 @@
 //!
 //! ```compile_fail
 //! use ayatori::protocol_author_api::SessionParameters;
-//! use ayatori::protocol_author_api::typed_graph::*;
+//! use ayatori::protocol_author_api::*;
 //!
 //! fn graph<SP: SessionParameters>() {
 //!     let rng = secret_rng::<SP>();
@@ -199,7 +199,7 @@
 //!
 //! ```compile_fail
 //! use ayatori::protocol_author_api::SessionParameters;
-//! use ayatori::protocol_author_api::typed_graph::*;
+//! use ayatori::protocol_author_api::*;
 //!
 //! fn graph<SP: SessionParameters>() {
 //!     let rng = secret_rng::<SP>();
@@ -211,7 +211,7 @@
 //!
 //! ```compile_fail
 //! use ayatori::protocol_author_api::SessionParameters;
-//! use ayatori::protocol_author_api::typed_graph::*;
+//! use ayatori::protocol_author_api::*;
 //!
 //! fn graph<SP: SessionParameters>() {
 //!     let rng = secret_rng::<SP>();
@@ -224,7 +224,7 @@
 //!
 //! ```compile_fail
 //! use ayatori::protocol_author_api::SessionParameters;
-//! use ayatori::protocol_author_api::typed_graph::*;
+//! use ayatori::protocol_author_api::*;
 //!
 //! fn graph<SP: SessionParameters>() {
 //!     let rng = secret_rng::<SP>();
@@ -237,7 +237,7 @@
 //!
 //! ```compile_fail
 //! use ayatori::protocol_author_api::SessionParameters;
-//! use ayatori::protocol_author_api::typed_graph::*;
+//! use ayatori::protocol_author_api::*;
 //!
 //! fn graph<SP: SessionParameters>() {
 //!     let rng = secret_rng::<SP>();
@@ -250,15 +250,15 @@
 //! The RNG example from the formalism, with every class annotated (compiles):
 //!
 //! ```
-//! use std::collections::BTreeSet;
+//! use std::collections::{BTreeMap, BTreeSet};
 //!
 //! use ayatori::protocol_author_api::{RuntimeError, SenderError, SessionParameters, ThresholdGroup};
-//! use ayatori::protocol_author_api::typed_graph::*;
+//! use ayatori::protocol_author_api::*;
 //!
 //! fn rng_protocol<SP: SessionParameters>(
 //!     all_parties: &BTreeSet<SP::Verifier>,
 //! ) -> Result<Node<Opq, Scalar<SP, u64>>, RuntimeError> {
-//!     let modulus = public_input::<SP, u64>("modulus");
+//!     let modulus = public_input::<SP, u64>("modulus", 0);
 //!     let rng = secret_rng::<SP>();
 //!     let (x_out, x_in) = broadcast_message::<SP, u64>("x");
 //!
@@ -276,7 +276,7 @@
 //! }
 //!
 //! fn other_rules<SP: SessionParameters>(all_parties: &BTreeSet<SP::Verifier>) -> Result<(), RuntimeError> {
-//!     let modulus = public_input::<SP, u64>("modulus");
+//!     let modulus = public_input::<SP, u64>("modulus", 0);
 //!     let key = secret_input::<SP, u64>("key");
 //!     let rng = secret_rng::<SP>();
 //!     let group = ThresholdGroup::new(all_parties);
@@ -321,7 +321,7 @@
 //!     let _: Node<Opq, _> = collect(&unpacked, &group);
 //!     let (fw_out, fw_in) = forwarded_message::<SP, u64>("f-echo");
 //!     let _: Node<Prov, Sent<SP>> = fw_out.send(&fwd, all_parties, all_parties);
-//!     let echoes: Node<Prov, Mapping<SP, Collection<SP, u64>>> = fw_in.receive("f", all_parties, &group);
+//!     let echoes: Node<Prov, Mapping<SP, BTreeMap<SP::Verifier, u64>>> = fw_in.receive("f", all_parties, &group);
 //!     let _: Node<Prov, _> = compute_mapping_provable("echo_check", &echoes, |_id, e| Ok(e.len()));
 //!     Ok(())
 //! }
@@ -333,7 +333,7 @@
 //! use std::collections::BTreeSet;
 //!
 //! use ayatori::protocol_author_api::{SessionParameters, ThresholdGroup};
-//! use ayatori::protocol_author_api::typed_graph::*;
+//! use ayatori::protocol_author_api::*;
 //!
 //! fn graph<SP: SessionParameters>() {
 //!     let (_out, x_in) = broadcast_message::<SP, u64>("x");
@@ -348,7 +348,7 @@
 //! use std::collections::BTreeSet;
 //!
 //! use ayatori::protocol_author_api::{SessionParameters, ThresholdGroup};
-//! use ayatori::protocol_author_api::typed_graph::*;
+//! use ayatori::protocol_author_api::*;
 //!
 //! fn graph<SP: SessionParameters>() {
 //!     let rng = secret_rng::<SP>();
@@ -362,7 +362,7 @@
 //! use std::collections::BTreeSet;
 //!
 //! use ayatori::protocol_author_api::{SessionParameters, ThresholdGroup};
-//! use ayatori::protocol_author_api::typed_graph::*;
+//! use ayatori::protocol_author_api::*;
 //!
 //! fn graph<SP: SessionParameters>(all_parties: &BTreeSet<SP::Verifier>) {
 //!     let (_out, x_in) = broadcast_message::<SP, u64>("x");
@@ -377,7 +377,7 @@
 //! use std::collections::BTreeSet;
 //!
 //! use ayatori::protocol_author_api::{SessionParameters, ThresholdGroup};
-//! use ayatori::protocol_author_api::typed_graph::*;
+//! use ayatori::protocol_author_api::*;
 //!
 //! fn graph<SP: SessionParameters>(all_parties: &BTreeSet<SP::Verifier>) {
 //!     let rng = secret_rng::<SP>();
@@ -392,10 +392,10 @@
 //! use std::collections::BTreeSet;
 //!
 //! use ayatori::protocol_author_api::{SessionParameters, ThresholdGroup};
-//! use ayatori::protocol_author_api::typed_graph::*;
+//! use ayatori::protocol_author_api::*;
 //!
 //! fn graph<SP: SessionParameters>(all_parties: &BTreeSet<SP::Verifier>) {
-//!     let x = public_input::<SP, u32>("x");
+//!     let x = public_input::<SP, u32>("x", 0);
 //!     let (out, _in) = broadcast_message::<SP, u64>("x");
 //!     let _ = out.send(&x, all_parties);
 //! }
@@ -407,7 +407,7 @@
 //! use std::collections::BTreeSet;
 //!
 //! use ayatori::protocol_author_api::{SessionParameters, ThresholdGroup};
-//! use ayatori::protocol_author_api::typed_graph::*;
+//! use ayatori::protocol_author_api::*;
 //!
 //! fn graph<SP: SessionParameters>(all_parties: &BTreeSet<SP::Verifier>) {
 //!     let m = compute_mapping_public("m", (), |_id, ()| Ok(1u64));
@@ -422,7 +422,7 @@
 //! use std::collections::BTreeSet;
 //!
 //! use ayatori::protocol_author_api::{SessionParameters, ThresholdGroup};
-//! use ayatori::protocol_author_api::typed_graph::*;
+//! use ayatori::protocol_author_api::*;
 //!
 //! fn graph<SP: SessionParameters>() {
 //!     let (_out, x_in) = broadcast_message::<SP, u64>("x");
@@ -437,7 +437,7 @@
 //! use std::collections::BTreeSet;
 //!
 //! use ayatori::protocol_author_api::{SessionParameters, ThresholdGroup};
-//! use ayatori::protocol_author_api::typed_graph::*;
+//! use ayatori::protocol_author_api::*;
 //!
 //! fn graph<SP: SessionParameters>(all_parties: &BTreeSet<SP::Verifier>) {
 //!     let s = compute_scalar_opaque("s", (), |()| Ok(1u64));
@@ -452,7 +452,7 @@
 //! use std::collections::BTreeSet;
 //!
 //! use ayatori::protocol_author_api::{SessionParameters, ThresholdGroup};
-//! use ayatori::protocol_author_api::typed_graph::*;
+//! use ayatori::protocol_author_api::*;
 //!
 //! fn graph<SP: SessionParameters>() {
 //!     let m = compute_mapping_public("m", (), |_id, ()| Ok(1u64));
@@ -467,7 +467,7 @@
 //! use std::collections::BTreeSet;
 //!
 //! use ayatori::protocol_author_api::{SessionParameters, ThresholdGroup};
-//! use ayatori::protocol_author_api::typed_graph::*;
+//! use ayatori::protocol_author_api::*;
 //!
 //! fn graph<SP: SessionParameters>(all_parties: &BTreeSet<SP::Verifier>) {
 //!     let s = compute_scalar_public("s", (), |()| Ok(1u64));
@@ -483,7 +483,7 @@
 //! use std::collections::BTreeSet;
 //!
 //! use ayatori::protocol_author_api::{SessionParameters, ThresholdGroup};
-//! use ayatori::protocol_author_api::typed_graph::*;
+//! use ayatori::protocol_author_api::*;
 //!
 //! fn graph<SP: SessionParameters>(all_parties: &BTreeSet<SP::Verifier>) {
 //!     let (_out, x_in) = direct_message::<SP, u64>("x");
@@ -499,7 +499,7 @@
 //! use std::collections::BTreeSet;
 //!
 //! use ayatori::protocol_author_api::{SessionParameters, ThresholdGroup};
-//! use ayatori::protocol_author_api::typed_graph::*;
+//! use ayatori::protocol_author_api::*;
 //!
 //! fn graph<SP: SessionParameters>() {
 //!     let (_out, x_in) = direct_message::<SP, u64>("x");
@@ -516,12 +516,12 @@
 //! use std::collections::BTreeSet;
 //!
 //! use ayatori::protocol_author_api::{RuntimeError, SenderError, SessionParameters, ThresholdGroup};
-//! use ayatori::protocol_author_api::typed_graph::*;
+//! use ayatori::protocol_author_api::*;
 //!
 //! fn error_round<SP: SessionParameters>(
 //!     all_parties: &BTreeSet<SP::Verifier>,
-//! ) -> Result<Node<Opq, Scalar<SP, Either<u64, u64>>>, RuntimeError> {
-//!     let modulus = public_input::<SP, u64>("modulus");
+//! ) -> Result<Node<Opq, Scalar<SP, MergedValue<u64, u64>>>, RuntimeError> {
+//!     let modulus = public_input::<SP, u64>("modulus", 0);
 //!     let secret = secret_input::<SP, u64>("secret");
 //!     let group = ThresholdGroup::new(all_parties);
 //!     let (_x_out, x_in) = broadcast_message::<SP, u64>("x");
@@ -548,11 +548,11 @@
 //! }
 //!
 //! fn classes<SP: SessionParameters>() -> Result<(), RuntimeError> {
-//!     let x = public_input::<SP, u64>("x");
+//!     let x = public_input::<SP, u64>("x", 0);
 //!     let (l, r): (Node<Att, _>, Node<Att, _>) =
 //!         compute_fork_attributable(["f", "l", "r"], &x, |x| Ok(Either::<u64, u64>::Left(*x))).outputs();
 //!     let r2: Node<Unatt, _> = compute_scalar_unattributable("r2", &r, |r| Ok(*r));
-//!     let _: Node<Unatt, Scalar<SP, Either<u64, u64>>> = merge(&l, &r2)?;
+//!     let _: Node<Unatt, Scalar<SP, MergedValue<u64, u64>>> = merge(&l, &r2)?;
 //!     let (pl, pr): (Node<Pub, _>, Node<Pub, _>) =
 //!         compute_fork_public(["g", "gl", "gr"], &x, |x| Ok(Either::<u64, u64>::Right(*x))).outputs();
 //!     let pr2: Node<Prov, _> = compute_scalar_provable("pr2", &pr, |r| Ok(*r));
@@ -572,10 +572,10 @@
 //! use std::collections::BTreeSet;
 //!
 //! use ayatori::protocol_author_api::{RuntimeError, SessionParameters};
-//! use ayatori::protocol_author_api::typed_graph::*;
+//! use ayatori::protocol_author_api::*;
 //!
 //! fn graph<SP: SessionParameters>() -> Result<(), RuntimeError> {
-//!     let x = public_input::<SP, u64>("x");
+//!     let x = public_input::<SP, u64>("x", 0);
 //!     let (l, r) = compute_fork_public(["f", "l", "r"], &x, |x| Ok(Either::<u64, u64>::Left(*x))).outputs();
 //!     let r2 = compute_scalar_provable("r2", &r, |r| Ok(*r));
 //!     let _: Node<Pub, _> = merge(&l, &r2)?;
@@ -589,10 +589,10 @@
 //! use std::collections::BTreeSet;
 //!
 //! use ayatori::protocol_author_api::{RuntimeError, SessionParameters};
-//! use ayatori::protocol_author_api::typed_graph::*;
+//! use ayatori::protocol_author_api::*;
 //!
 //! fn graph<SP: SessionParameters>(all_parties: &BTreeSet<SP::Verifier>) -> Result<(), RuntimeError> {
-//!     let x = public_input::<SP, u64>("x");
+//!     let x = public_input::<SP, u64>("x", 0);
 //!     let (l, r) = compute_fork_public(["f", "l", "r"], &x, |x| Ok(Either::<u64, u64>::Left(*x))).outputs();
 //!     let (out, _in) = broadcast_message::<SP, u64>("m");
 //!     let sent = out.send(&r, all_parties);
@@ -607,7 +607,7 @@
 //! use std::collections::BTreeSet;
 //!
 //! use ayatori::protocol_author_api::{RuntimeError, SessionParameters};
-//! use ayatori::protocol_author_api::typed_graph::*;
+//! use ayatori::protocol_author_api::*;
 //!
 //! fn graph<SP: SessionParameters>() {
 //!     let m = compute_mapping_public("m", (), |_id, ()| Ok(1u64));
@@ -621,10 +621,10 @@
 //! use std::collections::BTreeSet;
 //!
 //! use ayatori::protocol_author_api::{RuntimeError, SessionParameters};
-//! use ayatori::protocol_author_api::typed_graph::*;
+//! use ayatori::protocol_author_api::*;
 //!
 //! fn graph<SP: SessionParameters>() {
-//!     let x = public_input::<SP, u64>("x");
+//!     let x = public_input::<SP, u64>("x", 0);
 //!     let _ = compute_fork_provable(["f", "l", "r"], &x, |x| {
 //!         Err::<Either<u64, u64>, _>(UnattributableFailure::Failure("no".into()))
 //!     });

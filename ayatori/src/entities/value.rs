@@ -186,11 +186,6 @@ impl<F: WireFormat> SerdeAdapter<F> {
         self.0.serialize(value)
     }
 
-    /// Serializes a typed value.
-    pub fn serialize_typed<T: Erasable>(&self, value: T) -> Result<SerializedValue, RuntimeError> {
-        self.serialize(&Value::new(value))
-    }
-
     pub(crate) fn deserialize(&self, serialized_value: &SerializedValue) -> Result<Value, DeserializationError> {
         self.0.deserialize(serialized_value)
     }

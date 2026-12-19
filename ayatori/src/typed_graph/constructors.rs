@@ -41,18 +41,19 @@
 //! (it just never returns an attributable error), and an attributable function of `Unattributable` arguments
 //! with `compute_*_unattributable`, since its failures can no longer be blamed on anyone.
 
-use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
+use alloc::{format, string::String, vec::Vec};
 
 use super::{
     args::{FnArgs, MappingFn, ScalarFn},
     classes::{Att, Class, Collected, Opq, Prov, Pub, Unatt, Weakest},
     entities::{
         Either, Erasable, MaybeAttributableError, NonAdversarialError, PartyGroup, RuntimeError, SenderError,
-        SessionParameters, ThirdPartyError, UnattributableFailure,
+        SessionParameters, ThirdPartyError, UnattributableFailure, Value,
     },
     erased::{ExtractArgs, MappingFunction, ScalarFunction, erase_fork_fn, erase_mapping_fn, erase_scalar_fn},
     graph::{NodeKind, NodeRef, mutually_exclusive},
     nodes::{Fork, Mapping, Node, Rng, Scalar, Sent},
+    values::{Collection, MakeCollected, MakeMerged, MergedValue, make_merged_sent},
 };
 
 type Refs<'a, SP, A> = <A as ExtractArgs<SP>>::Refs<'a>;
@@ -61,15 +62,22 @@ type Refs<'a, SP, A> = <A as ExtractArgs<SP>>::Refs<'a>;
 // Leaves
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// A `public-data` leaf: a public input of the protocol.
+/// A `public-data` leaf: a public input of the protocol, with its value known at build time
+/// (it is a part of the shared data the graph is built from).
 #[must_use]
-pub fn public_input<SP: SessionParameters, T: Erasable>(name: &str) -> Node<Pub, Scalar<SP, T>> {
-    Node::new(Scalar::new(name, NodeKind::PublicInput))
+pub fn public_input<SP: SessionParameters, T: Erasable>(name: &str, value: T) -> Node<Pub, Scalar<SP, T>> {
+    Node::new(Scalar::new(
+        name,
+        NodeKind::PublicInput {
+            value: Value::new(value),
+        },
+    ))
 }
 
 /// A `secret-data` leaf: a secret input of the protocol (e.g. a key share).
 ///
-/// A stand-in for the secret inputs that will be passed to `build()`.
+/// Its value is not known at build time (the graph must be buildable from the shared data alone,
+/// so that evidence can be verified); it is filled in by name when the session starts.
 #[must_use]
 pub fn secret_input<SP: SessionParameters, T: Erasable>(name: &str) -> Node<Opq, Scalar<SP, T>> {
     Node::new(Scalar::new(name, NodeKind::SecretInput))
@@ -77,8 +85,8 @@ pub fn secret_input<SP: SessionParameters, T: Erasable>(name: &str) -> Node<Opq,
 
 /// The session's RNG.
 ///
-/// A stand-in for the RNG node that will be passed to `build()`.
 /// It is secret data, so it has the class [`Opq`] (`opq`, opaque).
+/// Every call creates a new handle to the same RNG source.
 #[must_use]
 pub fn secret_rng<SP: SessionParameters>() -> Node<Opq, Rng<SP>> {
     Node::new(Rng::new("rng"))
@@ -251,9 +259,13 @@ where
 }
 
 /// The result of [`merge`], of class `C`.
-pub type Merged<C, SP, L, R> = Node<C, Scalar<SP, Either<L, R>>>;
+pub type Merged<C, SP, L, R> = Node<C, Scalar<SP, MergedValue<L, R>>>;
 
-fn merge_impl<SP: SessionParameters>(left: NodeRef<SP>, right: NodeRef<SP>) -> Result<NodeRef<SP>, RuntimeError> {
+fn merge_impl<SP: SessionParameters>(
+    left: NodeRef<SP>,
+    right: NodeRef<SP>,
+    make: MakeMerged,
+) -> Result<NodeRef<SP>, RuntimeError> {
     let name = format!("merged|{}-or-{}", left.node().name, right.node().name);
     if !mutually_exclusive(&left, &right) {
         return Err(RuntimeError::new(format!(
@@ -261,12 +273,12 @@ fn merge_impl<SP: SessionParameters>(left: NodeRef<SP>, right: NodeRef<SP>) -> R
             (there is no fork such that one argument requires its left output, and the other its right output)"
         )));
     }
-    Ok(NodeRef::new(name, NodeKind::Merge { left, right }))
+    Ok(NodeRef::new(name, NodeKind::Merge { left, right, make }))
 }
 
 /// `merge(s, s) -> s`: joins the two paths of a fork back together.
 ///
-/// The value is `Left` or `Right` depending on which argument was computed.
+/// The value gives access to the value of whichever argument was computed (see [`MergedValue::get`]).
 /// The class is the weakest of the two arguments' classes.
 ///
 /// Fails if the arguments are not mutually exclusive: there must be a fork such that one argument
@@ -279,8 +291,15 @@ where
     SP: SessionParameters,
     C1: Weakest<C2>,
     C2: Class,
+    L: Erasable,
+    R: Erasable,
 {
-    merge_impl(left.node.node.clone(), right.node.node.clone()).map(|node| Node::new(Scalar::from_node(node)))
+    merge_impl(
+        left.node.node.clone(),
+        right.node.node.clone(),
+        MergedValue::<L, R>::make_value,
+    )
+    .map(|node| Node::new(Scalar::from_node(node)))
 }
 
 /// `merge(sent, sent) -> sent`: available as soon as the send on either path has happened.
@@ -295,7 +314,7 @@ where
     C1: Weakest<C2>,
     C2: Class,
 {
-    merge_impl(left.node.node.clone(), right.node.node.clone()).map(|node| Node::new(Sent { node }))
+    merge_impl(left.node.node.clone(), right.node.node.clone(), make_merged_sent).map(|node| Node::new(Sent { node }))
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -385,9 +404,6 @@ where
 // Collecting
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// The value of a collected mapping.
-pub type Collection<SP, T> = BTreeMap<<SP as SessionParameters>::Verifier, T>;
-
 /// `collect(m, Q) -> s`: waits until the IDs present in the mapping form a quorum of `group`,
 /// and returns the map of the collected entries.
 ///
@@ -403,7 +419,7 @@ where
 {
     let arg = values.node.node.clone();
     let name = format!("collected|{}", arg.node().name);
-    collect_impl(name, None, arg, group)
+    collect_impl(name, None, arg, group, Collection::<SP, T>::make_value)
 }
 
 /// Same as [`collect`], but with a disambiguator added to the slot name.
@@ -422,7 +438,13 @@ where
 {
     let arg = values.node.node.clone();
     let name = format!("collected|{}({disambiguator})", arg.node().name);
-    collect_impl(name, Some(disambiguator.into()), arg, group)
+    collect_impl(
+        name,
+        Some(disambiguator.into()),
+        arg,
+        group,
+        Collection::<SP, T>::make_value,
+    )
 }
 
 fn collect_impl<SP, C, T>(
@@ -430,6 +452,7 @@ fn collect_impl<SP, C, T>(
     disambiguator: Option<String>,
     arg: NodeRef<SP>,
     group: &impl PartyGroup<SP::Verifier>,
+    make: MakeCollected<SP>,
 ) -> Node<C, Scalar<SP, T>>
 where
     SP: SessionParameters,
@@ -440,6 +463,7 @@ where
         NodeKind::Collect {
             arg,
             disambiguator,
+            make,
             group: group.clone_box(),
         },
     ))

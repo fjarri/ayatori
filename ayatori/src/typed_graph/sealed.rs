@@ -13,6 +13,7 @@ use alloc::vec::Vec;
 use super::{
     entities::{RuntimeError, SessionParameters},
     graph::NodeRef,
+    prefix::Rebuilder,
 };
 
 pub trait Class {}
@@ -43,4 +44,8 @@ pub trait DependencyNode<SP: SessionParameters> {
 
 pub trait Dependent<SP: SessionParameters>: Sized {
     fn with_dependency(self, dependency: NodeRef<SP>) -> Result<Self, RuntimeError>;
+}
+
+pub trait Prefixable<SP: SessionParameters>: Sized {
+    fn rebuild(self, rebuilder: &mut Rebuilder<SP>) -> Result<Self, RuntimeError>;
 }

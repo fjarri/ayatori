@@ -1,4 +1,5 @@
 use alloc::{
+    collections::BTreeSet,
     format,
     string::{String, ToString},
     vec::Vec,
@@ -6,29 +7,30 @@ use alloc::{
 use core::marker::PhantomData;
 
 use super::{
-    session::{Session, SessionState},
-    task::{SessionUpdate, Task},
+    session::build_graph,
+    storage::Storage,
+    task::{SessionUpdateEnum, Task, TaskContext},
 };
 use crate::{
     entities::{
-        AnyTag, EvidenceVerdict, MappingTag, Message, MessageId, RuntimeError, SenderError, SenderErrorWithReveal,
-        SessionId, SignedValue, StoredThirdPartyError, VerificationError, VerifiedValue,
+        AnyTag, EvidenceVerdict, MappingTag, MessageId, RemoteSignedTag, RuntimeError, SenderError, SessionId,
+        SignedValue, Value, VerificationError, VerifiedValue,
     },
-    graph_representation::{AnyNode, ArgNodes, ComputeMappingKind, PartyBuildData},
+    flat_representation::{Ruleset, find_node},
     traced_error::{Traceable, TraceableResult},
-    traits::{ExecutableProtocol, SessionParameters},
+    traits::{Protocol, SessionParameters},
 };
 
 /// Evidence of malicious behavior of a protocol participant,
 /// verifiable by anyone having access to the shared public data used during the protocol's execution.
 #[derive_where::derive_where(Debug, Clone, Serialize, Deserialize)]
-pub struct Evidence<SP: SessionParameters, P: ExecutableProtocol<SP>> {
+pub struct Evidence<SP: SessionParameters, P: Protocol<SP>> {
     session_id: SessionId<SP>,
     guilty_party: SP::Verifier,
     kind: EvidenceKind<SP, P>,
 }
 
-impl<SP: SessionParameters, P: ExecutableProtocol<SP>> Evidence<SP, P> {
+impl<SP: SessionParameters, P: Protocol<SP>> Evidence<SP, P> {
     pub(crate) fn new(session_id: &SessionId<SP>, guilty_party: &SP::Verifier, kind: EvidenceKind<SP, P>) -> Self {
         Self {
             session_id: session_id.clone(),
@@ -64,14 +66,12 @@ impl<SP: SessionParameters, P: ExecutableProtocol<SP>> Evidence<SP, P> {
 }
 
 #[derive_where::derive_where(Debug, Clone, Serialize, Deserialize)]
-pub(crate) enum EvidenceKind<SP: SessionParameters, P: ExecutableProtocol<SP>> {
+pub(crate) enum EvidenceKind<SP: SessionParameters, P: Protocol<SP>> {
     SenderError(SenderErrorEvidence<SP, P>),
-    SenderErrorWithReveal(SenderErrorWithRevealEvidence<SP, P>),
     ConflictingMessages(ConflictingMessagesEvidence<SP>),
-    ThirdPartyError(ThirdPartyErrorEvidence<SP, P>),
 }
 
-impl<SP: SessionParameters, P: ExecutableProtocol<SP>> EvidenceKind<SP, P> {
+impl<SP: SessionParameters, P: Protocol<SP>> EvidenceKind<SP, P> {
     pub fn verify(
         &self,
         session_id: &SessionId<SP>,
@@ -80,18 +80,14 @@ impl<SP: SessionParameters, P: ExecutableProtocol<SP>> EvidenceKind<SP, P> {
     ) -> Result<EvidenceVerdict, RuntimeError> {
         match self {
             Self::SenderError(evidence) => evidence.verify(session_id, guilty_party, shared_data),
-            Self::SenderErrorWithReveal(evidence) => evidence.verify(session_id, guilty_party, shared_data),
             Self::ConflictingMessages(evidence) => evidence.verify(session_id, guilty_party),
-            Self::ThirdPartyError(evidence) => evidence.verify(session_id, guilty_party, shared_data),
         }
     }
 
     pub fn description(&self) -> String {
         match self {
             Self::SenderError(evidence) => evidence.description(),
-            Self::SenderErrorWithReveal(evidence) => evidence.description(),
             Self::ConflictingMessages(evidence) => evidence.description(),
-            Self::ThirdPartyError(evidence) => evidence.description(),
         }
     }
 }
@@ -172,8 +168,12 @@ impl<SP: SessionParameters> ConflictingMessagesEvidence<SP> {
     }
 }
 
+/// A failure of a provable `mf-a` function or of a deserialization, blamed on the party whose entry was computed.
+///
+/// Verified by re-running the failed computation from the guilty party's signed messages
+/// (and the public inputs), in the graph built for the party that reported the failure.
 #[derive_where::derive_where(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct SenderErrorEvidence<SP: SessionParameters, P: ExecutableProtocol<SP>> {
+pub(crate) struct SenderErrorEvidence<SP: SessionParameters, P: Protocol<SP>> {
     reported_by: SP::Verifier,
     failed_at: MappingTag,
     signed_values: Vec<SignedValue<SP>>,
@@ -181,7 +181,7 @@ pub(crate) struct SenderErrorEvidence<SP: SessionParameters, P: ExecutableProtoc
     phantom: PhantomData<fn() -> P>,
 }
 
-impl<SP: SessionParameters, P: ExecutableProtocol<SP>> SenderErrorEvidence<SP, P> {
+impl<SP: SessionParameters, P: Protocol<SP>> SenderErrorEvidence<SP, P> {
     pub fn new(
         reported_by: &SP::Verifier,
         failed_at: &MappingTag,
@@ -207,226 +207,195 @@ impl<SP: SessionParameters, P: ExecutableProtocol<SP>> SenderErrorEvidence<SP, P
         guilty_party: &SP::Verifier,
         shared_data: &P::SharedData,
     ) -> Result<EvidenceVerdict, RuntimeError> {
-        let session = Session::<SP, P>::new_with_reproduction_subtree(
-            session_id.clone(),
-            &self.failed_at,
-            &self.reported_by,
-            guilty_party,
-            shared_data,
-            None,
-        )
-        .or_with_context(|| "Failed to build the reproduction subtree".into())?;
+        let root = build_graph::<SP, P>(&self.reported_by, shared_data)
+            .or_with_context(|| "Failed to build the protocol graph".into())?;
+        let Ok(target) = find_node(&root, &AnyTag::Mapping(self.failed_at.clone())) else {
+            return Ok(EvidenceVerdict::invalid(format!(
+                "Node `{}` was not found in the graph",
+                self.failed_at
+            )));
+        };
+        let ruleset = match Ruleset::new_for_verification(&target, guilty_party) {
+            Ok(ruleset) => ruleset,
+            Err(error) => {
+                return Ok(EvidenceVerdict::invalid(format!(
+                    "Failed to build the rules for `{}`: {error}",
+                    self.failed_at
+                )));
+            }
+        };
 
-        run_evidence_verification_session(session, &self.reported_by, guilty_party, &self.signed_values)
+        let verifier = EvidenceVerifier {
+            session_id,
+            reported_by: &self.reported_by,
+            guilty_party,
+            failed_at: &self.failed_at,
+            ruleset,
+            storage: Storage::new(),
+        };
+        verifier.run(&self.signed_values)
     }
 }
 
-impl<SP: SessionParameters, P: ExecutableProtocol<SP>> From<SenderErrorEvidence<SP, P>> for EvidenceKind<SP, P> {
+impl<SP: SessionParameters, P: Protocol<SP>> From<SenderErrorEvidence<SP, P>> for EvidenceKind<SP, P> {
     fn from(source: SenderErrorEvidence<SP, P>) -> Self {
         Self::SenderError(source)
     }
 }
 
-#[derive_where::derive_where(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct SenderErrorWithRevealEvidence<SP: SessionParameters, P: ExecutableProtocol<SP>> {
-    reported_by: SP::Verifier,
-    failed_at: MappingTag,
-    signed_values: Vec<SignedValue<SP>>,
-    error: SenderErrorWithReveal<SP>,
-    phantom: PhantomData<fn() -> P>,
+/// Re-runs the computation of the entry `guilty_party` of the node `failed_at`, expecting it to fail.
+struct EvidenceVerifier<'a, SP: SessionParameters> {
+    session_id: &'a SessionId<SP>,
+    reported_by: &'a SP::Verifier,
+    guilty_party: &'a SP::Verifier,
+    failed_at: &'a MappingTag,
+    ruleset: Ruleset<SP>,
+    storage: Storage<SP::Verifier>,
 }
 
-impl<SP: SessionParameters, P: ExecutableProtocol<SP>> SenderErrorWithRevealEvidence<SP, P> {
-    pub fn new(
-        reported_by: &SP::Verifier,
-        failed_at: &MappingTag,
-        signed_values: Vec<SignedValue<SP>>,
-        error: SenderErrorWithReveal<SP>,
-    ) -> Self {
-        Self {
-            reported_by: reported_by.clone(),
-            failed_at: failed_at.clone(),
-            signed_values,
-            error,
-            phantom: PhantomData,
-        }
+impl<SP: SessionParameters> EvidenceVerifier<'_, SP> {
+    fn add_scalar(&mut self, tag: &crate::entities::ScalarTag, value: Value) -> Result<(), RuntimeError> {
+        self.storage.set_scalar(tag, value)?;
+        // In verification mode the root is a mapping, and there are no collect rules
+        // that could become unsatisfiable, so the state change can be ignored.
+        let _state_change = self.ruleset.update_with_scalar_ready(tag);
+        Ok(())
     }
 
-    pub fn description(&self) -> String {
-        self.error.to_string()
+    fn add_element(&mut self, tag: &MappingTag, id: &SP::Verifier, value: Value) -> Result<(), RuntimeError> {
+        self.storage.set_elem(tag, id, value)?;
+        self.ruleset.update_with_element_ready(tag, id);
+        Ok(())
     }
 
-    pub fn verify(
-        &self,
-        session_id: &SessionId<SP>,
-        guilty_party: &SP::Verifier,
-        shared_data: &P::SharedData,
-    ) -> Result<EvidenceVerdict, RuntimeError> {
-        let session = Session::<SP, P>::new_with_reproduction_subtree(
-            session_id.clone(),
-            &self.failed_at,
-            &self.reported_by,
-            guilty_party,
-            shared_data,
-            Some(self.error.associated_data()),
-        )
-        .or_with_context(|| "Failed to build the reproduction subtree".into())?;
+    /// Checks the evidence messages and adds them to the storage.
+    fn add_messages(&mut self, signed_values: &[SignedValue<SP>]) -> Result<Option<EvidenceVerdict>, RuntimeError> {
+        let mut names = BTreeSet::new();
+        for signed_value in signed_values {
+            if signed_value.source() != self.guilty_party {
+                return Ok(Some(EvidenceVerdict::invalid(
+                    "The message source is not that of the guilty party",
+                )));
+            }
 
-        run_evidence_verification_session(session, &self.reported_by, guilty_party, &self.signed_values)
-    }
-}
-
-impl<SP: SessionParameters, P: ExecutableProtocol<SP>> From<SenderErrorWithRevealEvidence<SP, P>>
-    for EvidenceKind<SP, P>
-{
-    fn from(source: SenderErrorWithRevealEvidence<SP, P>) -> Self {
-        Self::SenderErrorWithReveal(source)
-    }
-}
-
-fn run_evidence_verification_session<SP: SessionParameters, P: ExecutableProtocol<SP>>(
-    mut session: Session<SP, P>,
-    session_verifier: &SP::Verifier,
-    guilty_party: &SP::Verifier,
-    signed_values: &[SignedValue<SP>],
-) -> Result<EvidenceVerdict, RuntimeError> {
-    for signed_value in signed_values {
-        if signed_value.source() != guilty_party {
-            return Ok(EvidenceVerdict::invalid(
-                "The message source is not that of the guilty party",
-            ));
-        }
-    }
-
-    if !signed_values.is_empty() {
-        let message_id = MessageId::from_usize(0);
-
-        for value in signed_values {
-            if let Some(destination) = value.metadata().destination()
-                && destination != session_verifier
+            let metadata = signed_value.metadata();
+            if let Some(destination) = metadata.destination()
+                && destination != self.reported_by
             {
-                return Ok(EvidenceVerdict::invalid(
+                return Ok(Some(EvidenceVerdict::invalid(
                     "The destination of stored messages differs from the ID of the party that reported the failure",
-                ));
-            }
-        }
-
-        let message = Message::new(signed_values.to_vec())?;
-
-        let update = SessionUpdate::add_message(message_id, message);
-        session = match session.with_update(update)? {
-            SessionState::InProgress(session) => session,
-            _ => {
-                return Err(RuntimeError::new(
-                    "Session unexpectedly changed state after adding incoming messages",
-                ));
-            }
-        };
-    }
-
-    while let Some(task) = session.make_task()? {
-        let new_state = match task {
-            Task::Deterministic(task) => session
-                .with_update(task.execute())
-                .or_with_context(|| "Failed to execute a task".into())?,
-            Task::Randomized(_task) => {
-                return Ok(EvidenceVerdict::invalid(
-                    "Unexpected RNG-based computation when reproducing the failure",
-                ));
-            }
-            Task::Send(_task) => {
-                // Outgoing message nodes can only be dependencies (not arguments),
-                // so they all should have been dropped when we created the reproduction subtree.
-                return Err(RuntimeError::new(
-                    "Unexpected outgoing message node encountered when reproducing the failure",
-                ));
-            }
-        };
-
-        session = match new_state {
-            SessionState::InProgress(session) => session,
-            SessionState::InProgressWithMessageError { error, .. } => {
-                return Ok(EvidenceVerdict::invalid(format!(
-                    "Unexpected message-attributable error: {error:?}"
                 )));
             }
-            SessionState::ReachedOutput(success) => {
-                return success
-                    .finalize_with_evidence_verdict()
-                    .or_with_context(|| "Failed to finalize the reproduction session".into());
-            }
-            SessionState::Unfinishable(report) => {
-                return Ok(EvidenceVerdict::invalid(format!(
-                    "The execution was unfinishable (outcome: {})",
-                    report.outcome
+
+            if metadata.session_id() != self.session_id {
+                return Ok(Some(EvidenceVerdict::invalid(
+                    "Message's session ID does not match the one stored",
                 )));
             }
+
+            if !names.insert(metadata.full_name().clone()) {
+                return Ok(Some(EvidenceVerdict::invalid(format!(
+                    "Several messages with the label `{}`",
+                    metadata.full_name()
+                ))));
+            }
+
+            let verified_value = match signed_value.clone().verify(&MessageId::from_usize(0)) {
+                Ok(value) => value,
+                Err(VerificationError::SignatureMismatch) => {
+                    return Ok(Some(EvidenceVerdict::invalid(
+                        "Signature mismatch in an evidence message",
+                    )));
+                }
+                Err(VerificationError::Runtime(error)) => {
+                    return Err(error.with_context("Failed to verify an evidence message"));
+                }
+            };
+
+            let store_in = RemoteSignedTag::new_with_full_name(verified_value.metadata().full_name());
+            self.add_element(&store_in.into(), self.guilty_party, Value::new(verified_value))?;
         }
+        Ok(None)
     }
 
-    Ok(EvidenceVerdict::invalid(
-        "All tasks were executed, but the session did not reached the result",
-    ))
-}
-
-#[derive_where::derive_where(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct ThirdPartyErrorEvidence<SP: SessionParameters, P: ExecutableProtocol<SP>> {
-    reported_by: SP::Verifier,
-    failed_at: AnyTag,
-    error: StoredThirdPartyError<SP>,
-    phantom: PhantomData<fn() -> (SP, P)>,
-}
-
-impl<SP: SessionParameters, P: ExecutableProtocol<SP>> ThirdPartyErrorEvidence<SP, P> {
-    pub fn new(reported_by: &SP::Verifier, failed_at: &AnyTag, error: StoredThirdPartyError<SP>) -> Self {
-        Self {
-            reported_by: reported_by.clone(),
-            failed_at: failed_at.clone(),
-            error,
-            phantom: PhantomData,
-        }
-    }
-
-    pub fn description(&self) -> String {
-        self.error.to_string()
-    }
-
-    pub fn verify(
-        &self,
-        session_id: &SessionId<SP>,
-        guilty_party: &SP::Verifier,
-        shared_data: &P::SharedData,
-    ) -> Result<EvidenceVerdict, RuntimeError> {
-        let build_data = P::make_build_data(shared_data);
-        let signature = P::signature();
-        let arg_nodes = ArgNodes::new(&signature);
-        let party_build_data = PartyBuildData::new(&self.reported_by);
-        let output = P::build(&party_build_data, &build_data, arg_nodes)
-            .or_with_context(|| "Failed to build the protocol graph".into())?;
-        let any_node = Into::<AnyNode<SP>>::into(output);
-        let Some(node) = any_node.find_subnode(self.failed_at.as_ref()) else {
+    fn run(mut self, signed_values: &[SignedValue<SP>]) -> Result<EvidenceVerdict, RuntimeError> {
+        if !self.ruleset.secret_inputs().is_empty() || self.ruleset.rng_slot().is_some() {
+            // Cannot happen for a correctly typed graph: provable nodes cannot depend on secret data.
             return Ok(EvidenceVerdict::invalid(format!(
-                "Could not find subnode {}",
+                "Node `{}` depends on secret data",
                 self.failed_at
             )));
-        };
+        }
 
-        let AnyNode::ComputeMapping(node) = node else {
-            return Ok(EvidenceVerdict::invalid("Invalid node type"));
-        };
+        for (tag, value) in self.ruleset.public_values().to_vec() {
+            self.add_scalar(&tag, value)?;
+        }
 
-        let ComputeMappingKind::ThirdPartyAttributable { verification, .. } = &node.as_ref().kind else {
-            return Ok(EvidenceVerdict::invalid("Invalid function type"));
-        };
+        if let Some(verdict) = self.add_messages(signed_values)? {
+            return Ok(verdict);
+        }
 
-        verification
-            .call(guilty_party, session_id, self.error.associated_data())
-            .or_with_context(|| "Failed to run the associated verification function".into())
-    }
-}
+        while let Some(action) = self.ruleset.pop_action() {
+            let context = TaskContext {
+                session_id: self.session_id,
+                storage: &self.storage,
+                signing: None,
+            };
+            let task = Task::from_action(&context, action).or_with_context(|| "Failed to create a task".into())?;
+            let update = match task {
+                Task::Deterministic(task) => task.execute().into_inner(),
+                Task::Send(_task) => {
+                    // Outgoing message nodes can only be dependencies (not arguments),
+                    // so they cannot be in the verification graph.
+                    return Err(RuntimeError::new(
+                        "Unexpected outgoing message node encountered when reproducing the failure",
+                    ));
+                }
+            };
 
-impl<SP: SessionParameters, P: ExecutableProtocol<SP>> From<ThirdPartyErrorEvidence<SP, P>> for EvidenceKind<SP, P> {
-    fn from(source: ThirdPartyErrorEvidence<SP, P>) -> Self {
-        Self::ThirdPartyError(source)
+            match update {
+                SessionUpdateEnum::NoActionNeeded => {}
+                SessionUpdateEnum::ComputedScalar { store_in, result } => self.add_scalar(&store_in, result)?,
+                SessionUpdateEnum::ComputedMappingElement {
+                    store_in,
+                    index,
+                    result,
+                } => {
+                    if &store_in == self.failed_at && &index == self.guilty_party {
+                        return Ok(EvidenceVerdict::invalid(format!(
+                            "The computation of `{store_in}` succeeded"
+                        )));
+                    }
+                    self.add_element(&store_in, &index, result)?;
+                }
+                SessionUpdateEnum::SenderError {
+                    store_in,
+                    guilty_party,
+                    error,
+                    ..
+                } => {
+                    return Ok(if &store_in == self.failed_at && &guilty_party == self.guilty_party {
+                        EvidenceVerdict::valid()
+                    } else {
+                        EvidenceVerdict::invalid(format!(
+                            "Unexpected failure of `{store_in}` for {guilty_party:?}: {error}"
+                        ))
+                    });
+                }
+                SessionUpdateEnum::RuntimeError(error) => {
+                    return Err(error.with_context("A task returned a runtime error"));
+                }
+                other => {
+                    return Ok(EvidenceVerdict::invalid(format!(
+                        "Unexpected result when reproducing the failure: {other:?}"
+                    )));
+                }
+            }
+        }
+
+        Ok(EvidenceVerdict::invalid(format!(
+            "All tasks were executed, but `{}` was not computed",
+            self.failed_at
+        )))
     }
 }

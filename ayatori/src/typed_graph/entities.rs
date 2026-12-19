@@ -7,10 +7,10 @@ use alloc::string::String;
 
 pub(crate) use crate::{
     entities::{
-        Erasable, MaybeAttributableError, PartyGroup, RuntimeError, SenderError, SerdeAdapter, SpuriousError,
+        Erasable, FullName, MaybeAttributableError, PartyGroup, RuntimeError, SenderError, SerdeAdapter, SpuriousError,
         ThirdPartyError, Value,
     },
-    traits::SessionParameters,
+    traits::{SessionParameters, WireFormat},
 };
 
 /// The error type for functions that cannot fail because of other parties (`sf-inf`).

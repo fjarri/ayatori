@@ -82,7 +82,7 @@ fn one_round(my_id: u8, all: &[u8]) -> NodeRef<SP> {
         .collect();
     let group = ThresholdGroup::new(&others);
 
-    let x = public_input::<SP, u64>("x");
+    let x = public_input::<SP, u64>("x", 0);
     let y = compute_scalar_public("y", &x, |x| Ok(x + 1));
     let z = compute_mapping_public("z", &x, |id, x| Ok(x + u64::from(id.id())));
 
@@ -110,10 +110,11 @@ fn one_round_ruleset() {
     let mut ruleset = Ruleset::new(&root).unwrap();
 
     // Inputs
-    let inputs = ruleset.inputs();
-    assert_eq!(inputs.keys().cloned().collect::<Vec<_>>(), ["x"]);
-    let x_slot = ScalarTag::from(inputs["x"].store_in.clone());
-    assert!(!inputs["x"].secret);
+    assert!(ruleset.secret_inputs().is_empty());
+    let public_values = ruleset.public_values();
+    assert_eq!(public_values.len(), 1);
+    let x_slot = public_values[0].0.clone();
+    assert_eq!(x_slot.to_string(), "arg(x)");
     assert!(ruleset.rng_slot().is_none());
     assert_eq!(ruleset.output_tag().to_string(), "result");
 
@@ -155,7 +156,9 @@ fn one_round_ruleset() {
     let _ = ruleset.update_with_scalar_ready(&send.store_in.clone().into());
 
     // The entries of `z` are signed and sent one by one.
-    let z = MappingTag::from(crate::entities::ComputedMappingTag::new("z"));
+    let z = MappingTag::from(crate::entities::ComputedMappingTag::from_full_name(
+        crate::entities::FullName::new("z"),
+    ));
     ruleset.update_with_element_ready(&z, &TestVerifier::new(2));
     let actions = pop_all(&mut ruleset);
     assert_eq!(describe_all(&actions), ["sign signed-dm-local(dm)[TestVerifier(2)]"]);
@@ -195,7 +198,7 @@ fn one_round_ruleset() {
     // Receiving: the signed values are put in storage by the session, then deserialized.
     let mut collects = Vec::new();
     for (label, is_direct) in [("bc", false), ("dm", true)] {
-        let remote = crate::entities::RemoteSignedTag::new(label);
+        let remote = crate::entities::RemoteSignedTag::from_full_name(crate::entities::FullName::new(label));
         for id in [2, 3] {
             ruleset.update_with_element_ready(&remote.clone().into(), &TestVerifier::new(id));
             // A collect becomes available as soon as all the entries of its argument are ready.
@@ -255,7 +258,7 @@ fn banned_party_makes_collect_impossible() {
 
 #[test]
 fn groups_propagate_through_mappings() {
-    let x = public_input::<SP, u64>("x");
+    let x = public_input::<SP, u64>("x", 0);
     let z = compute_mapping_public("z", &x, |_id, x| Ok(*x));
     let w = compute_mapping_public("w", &z, |_id, z| Ok(*z));
     let (dm_out, _dm_in) = direct_message::<SP, u64>("dm");
@@ -266,7 +269,7 @@ fn groups_propagate_through_mappings() {
         .unwrap();
 
     let mut ruleset = Ruleset::new(&erased(&result)).unwrap();
-    let x_slot = ScalarTag::from(ruleset.inputs()["x"].store_in.clone());
+    let x_slot = ruleset.public_values()[0].0.clone();
     let _ = ruleset.update_with_scalar_ready(&x_slot);
     // `z` is needed for 1 and 2 (through `w`) and 2 and 3 (through `collect`).
     assert_eq!(
@@ -281,7 +284,7 @@ fn groups_propagate_through_mappings() {
 
 #[test]
 fn fork_and_merge() {
-    let x = public_input::<SP, u64>("x");
+    let x = public_input::<SP, u64>("x", 0);
     let (left, right) = compute_fork_public(["f", "l", "r"], &x, |x| {
         Ok(if *x > 0 { Either::Left(*x) } else { Either::Right(0u64) })
     })
@@ -291,7 +294,7 @@ fn fork_and_merge() {
 
     let mut ruleset = Ruleset::new(&erased(&m)).unwrap();
     assert_eq!(ruleset.output_tag().to_string(), "merged(l2-or-r)");
-    let x_slot = ScalarTag::from(ruleset.inputs()["x"].store_in.clone());
+    let x_slot = ruleset.public_values()[0].0.clone();
     let _ = ruleset.update_with_scalar_ready(&x_slot);
     let actions = pop_all(&mut ruleset);
     assert_eq!(describe_all(&actions), ["compute f"]);
@@ -336,10 +339,10 @@ fn mapping_on_error() {
     let c = collect(&a, &group);
 
     let mut ruleset = Ruleset::new(&erased(&c)).unwrap();
-    assert!(ruleset.inputs()["s"].secret);
+    assert!(ruleset.secret_inputs().contains_key("s"));
 
     for (label, id) in [("x", 1), ("y", 1)] {
-        let remote = crate::entities::RemoteSignedTag::new(label);
+        let remote = crate::entities::RemoteSignedTag::from_full_name(crate::entities::FullName::new(label));
         ruleset.update_with_element_ready(&remote.into(), &TestVerifier::new(id));
         let actions = pop_all(&mut ruleset);
         let Action::ComputeDeserializeElement(action) = &actions[0] else {
@@ -354,7 +357,7 @@ fn mapping_on_error() {
     assert!(matches!(&p.on_error, OnError::CollectEvidence(labels)
         if labels.iter().map(ToString::to_string).collect::<Vec<_>>() == ["x", "y"]));
 
-    let s_slot = ScalarTag::from(ruleset.inputs()["s"].store_in.clone());
+    let s_slot = ScalarTag::from(ruleset.secret_inputs()["s"].clone());
     let _ = ruleset.update_with_scalar_ready(&s_slot);
     ruleset.update_with_element_ready(&p.store_in.clone().into(), &TestVerifier::new(1));
     let actions = pop_all(&mut ruleset);
@@ -369,19 +372,27 @@ fn rng_slot() {
     let rng = secret_rng::<SP>();
     let r = compute_scalar_opaque("r", &rng, |_rng| Ok(1u64));
     let ruleset = Ruleset::new(&erased(&r)).unwrap();
-    assert!(ruleset.inputs().is_empty());
+    assert!(ruleset.secret_inputs().is_empty());
+    assert!(ruleset.public_values().is_empty());
     assert_eq!(ruleset.rng_slot().unwrap().to_string(), "arg(rng)");
 }
 
 #[test]
-fn repeated_input_leaves_are_allowed() {
-    let x1 = public_input::<SP, u64>("x");
-    let x2 = public_input::<SP, u64>("x");
-    let y = compute_scalar_public("y", (&x1, &x2), |(a, b)| Ok(a + b));
-    assert!(Ruleset::new(&erased(&y)).is_ok());
+fn repeated_secret_input_leaves_are_allowed() {
+    let x1 = secret_input::<SP, u64>("x");
+    let x2 = secret_input::<SP, u64>("x");
+    let y = compute_scalar_opaque("y", (&x1, &x2), |(a, b)| Ok(a + b));
+    let ruleset = Ruleset::new(&erased(&y)).unwrap();
+    assert_eq!(ruleset.secret_inputs().len(), 1);
 
-    // But not the same name for different kinds of inputs.
-    let x1 = public_input::<SP, u64>("x");
+    // Public inputs carry their values, so repeating them could be ambiguous.
+    let x1 = public_input::<SP, u64>("x", 0);
+    let x2 = public_input::<SP, u64>("x", 1);
+    let y = compute_scalar_public("y", (&x1, &x2), |(a, b)| Ok(a + b));
+    assert!(ruleset_error(&erased(&y)).contains("arg(x)"));
+
+    // And the same name cannot be used for different kinds of inputs.
+    let x1 = public_input::<SP, u64>("x", 0);
     let x2 = secret_input::<SP, u64>("x");
     let y = compute_scalar_opaque("y", (&x1, &x2), |(a, b)| Ok(a + b));
     assert!(ruleset_error(&erased(&y)).contains("arg(x)"));
@@ -389,7 +400,7 @@ fn repeated_input_leaves_are_allowed() {
 
 #[test]
 fn duplicate_slot_names() {
-    let x = public_input::<SP, u64>("x");
+    let x = public_input::<SP, u64>("x", 0);
     let a = compute_scalar_public("a", &x, |x| Ok(*x));
     let b = compute_scalar_public("a", &x, |x| Ok(*x + 1));
     let y = compute_scalar_public("y", (&a, &b), |(a, b)| Ok(a + b));
@@ -413,7 +424,7 @@ fn duplicate_slot_names() {
 #[test]
 fn duplicate_message_labels() {
     // A broadcast and a direct message with the same label: different slots, but the same message label.
-    let x = public_input::<SP, u64>("x");
+    let x = public_input::<SP, u64>("x", 0);
     let m = compute_mapping_public("m", &x, |_id, x| Ok(*x));
     let (bc_out, _bc_in) = broadcast_message::<SP, u64>("msg");
     let (dm_out, _dm_in) = direct_message::<SP, u64>("msg");
@@ -429,7 +440,7 @@ fn duplicate_message_labels() {
 
 #[test]
 fn unsatisfiable_node() {
-    let x = public_input::<SP, u64>("x");
+    let x = public_input::<SP, u64>("x", 0);
     let (left, right) = compute_fork_public(["f", "l", "r"], &x, |x| {
         Ok(if *x > 0 { Either::Left(*x) } else { Either::Right(0u64) })
     })
@@ -454,7 +465,7 @@ fn forwarding_is_not_supported_yet() {
 
 #[test]
 fn output_must_be_scalar() {
-    let x = public_input::<SP, u64>("x");
+    let x = public_input::<SP, u64>("x", 0);
     let (out, _in) = broadcast_message::<SP, u64>("x");
     let sent = out.send(&x, &ids(&[1]));
     assert!(

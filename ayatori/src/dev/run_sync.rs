@@ -4,7 +4,7 @@ use crate::{
     entities::{FullName, Message, MessageId, RuntimeError},
     execution::{Session, SessionReport, SessionState, SessionUpdate, Task},
     traced_error::TraceableResult,
-    traits::{ExecutableProtocol, SessionParameters},
+    traits::{Protocol, SessionParameters},
 };
 
 /// A rule that determines if a specific protocol message will be blocked during execution
@@ -65,7 +65,9 @@ impl<SP: SessionParameters> RunSyncConfig<SP> {
     }
 
     /// Executes the given sessions without offloading tasks to separate threads.
-    pub fn run_sessions<P: ExecutableProtocol<SP>>(
+    ///
+    /// `rng` is used to create message IDs.
+    pub fn run_sessions<P: Protocol<SP>>(
         &self,
         rng: &mut SP::Rng,
         sessions: Vec<Session<SP, P>>,
@@ -99,7 +101,6 @@ impl<SP: SessionParameters> RunSyncConfig<SP> {
                 while let Some(task) = session.make_task().or_with_context(|| "Failed to make a task".into())? {
                     match task {
                         Task::Deterministic(task) => updates.push(task.execute()),
-                        Task::Randomized(task) => updates.push(task.execute(rng)),
                         Task::Send(task) => {
                             let (update, dms) = task.into_dms()?;
                             updates.push(update);
@@ -159,7 +160,7 @@ impl<SP: SessionParameters> RunSyncConfig<SP> {
 }
 
 /// Executes the given sessions with default [`RunSyncConfig`].
-pub fn run_sessions_sync<SP: SessionParameters, P: ExecutableProtocol<SP>>(
+pub fn run_sessions_sync<SP: SessionParameters, P: Protocol<SP>>(
     rng: &mut SP::Rng,
     sessions: Vec<Session<SP, P>>,
 ) -> Result<ExecutionResult<SP, P>, RuntimeError> {
@@ -168,7 +169,7 @@ pub fn run_sessions_sync<SP: SessionParameters, P: ExecutableProtocol<SP>>(
 
 /// The result of executing sessions.
 #[derive_where::derive_where(Debug)]
-pub struct ExecutionResult<SP: SessionParameters, P: ExecutableProtocol<SP>> {
+pub struct ExecutionResult<SP: SessionParameters, P: Protocol<SP>> {
     /// The combined reports of finished sessions.
     pub reports: BTreeMap<SP::Verifier, SessionReport<SP, P>>,
 }

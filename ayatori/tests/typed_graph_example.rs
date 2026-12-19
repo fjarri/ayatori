@@ -6,11 +6,8 @@ extern crate alloc;
 use alloc::string::String;
 
 use ayatori::protocol_author_api::{
-    SessionParameters,
-    typed_graph::{
-        Att, Node, Pub, Scalar, Unatt, UnattributableFailure, compute_scalar_attributable, compute_scalar_public,
-        compute_scalar_unattributable, public_input,
-    },
+    Att, Node, Pub, Scalar, SessionParameters, Unatt, UnattributableFailure, compute_scalar_attributable,
+    compute_scalar_public, compute_scalar_unattributable, public_input,
 };
 
 // Plain functions work as well as closures.
@@ -27,8 +24,8 @@ fn nonzero(x: &u64) -> Result<u64, UnattributableFailure> {
 }
 
 pub(crate) fn graph<SP: SessionParameters>() -> Result<Node<Unatt, Scalar<SP, u64>>, UnattributableFailure> {
-    let modulus = public_input::<SP, u64>("modulus");
-    let text = public_input::<SP, String>("text");
+    let modulus = public_input::<SP, u64>("modulus", 0);
+    let text = public_input::<SP, String>("text", String::new());
 
     // Public in, public out; single argument without a tuple.
     let doubled: Node<Pub, Scalar<SP, u64>> = compute_scalar_public("doubled", &modulus, |m| Ok(m.saturating_mul(2)));

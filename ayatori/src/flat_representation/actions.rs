@@ -7,7 +7,7 @@ use crate::{
         MergedScalarTag, ReceivedTag, RemoteSignedTag, ScalarTag, SentBCTag, SentDMTag, SerdeAdapter,
     },
     traits::SessionParameters,
-    typed_graph::{MappingFunction, ScalarFunction, Side},
+    typed_graph::{MakeCollected, MakeMerged, MappingFunction, ScalarFunction, Side},
 };
 
 /// Calls a scalar function (`sf`, or the function of a fork) with the given positional arguments.
@@ -90,6 +90,7 @@ pub(crate) struct CollectAction<SP: SessionParameters> {
     pub(crate) store_in: ScalarTag,
     pub(crate) values: MappingTag,
     pub(crate) sources: BTreeSet<SP::Verifier>,
+    pub(crate) make: MakeCollected<SP>,
 }
 
 /// Takes the value of whichever of the two (mutually exclusive) scalars is ready.
@@ -98,6 +99,7 @@ pub(crate) struct MergeScalarsAction {
     pub(crate) store_in: MergedScalarTag,
     pub(crate) left: ScalarTag,
     pub(crate) right: ScalarTag,
+    pub(crate) make: MakeMerged,
 }
 
 #[derive_where::derive_where(Debug)]

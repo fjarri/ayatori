@@ -1,18 +1,27 @@
-use alloc::{boxed::Box, collections::BTreeSet};
+use alloc::{
+    boxed::Box,
+    collections::{BTreeMap, BTreeSet},
+    string::String,
+};
 use core::fmt::Debug;
 
 use serde::{Deserialize, Serialize};
-use signature::{DigestVerifier, Keypair, RandomizedDigestSigner, digest::FixedOutput, rand_core::TryCryptoRng};
+use signature::{
+    DigestVerifier, Keypair, RandomizedDigestSigner,
+    digest::FixedOutput,
+    rand_core::{SeedableRng, TryCryptoRng},
+};
 
 use crate::{
-    entities::{Erasable, RuntimeError},
-    graph_representation::{
-        AnyNode, ArgNodes, OutputNode, PartyBuildData, PrivateInputs, ProtocolSignature, PublicInputs,
-    },
+    entities::{Erasable, RuntimeError, Value},
+    typed_graph::{Att, Class, Node, Prov, Scalar, Unatt},
 };
 
 #[cfg(doc)]
-use crate::protocol_author_api::call_protocol;
+use crate::{
+    execution::Session,
+    typed_graph::{secret_input, with_prefix},
+};
 
 /// An ID of a protocol participant.
 pub trait PartyId:
@@ -65,16 +74,72 @@ pub trait SessionParameters: 'static {
     type Signature: Send + Sync + Debug + Clone + Serialize + for<'de> Deserialize<'de>;
 
     /// The RNG used by the session computations.
-    type Rng: TryCryptoRng;
+    ///
+    /// A separate RNG is derived for every function call that uses randomness
+    /// (from a master seed and the identity of the call), so it must be seedable.
+    type Rng: TryCryptoRng + SeedableRng;
 
     /// The type used to (de)serialize messages.
     type WireFormat: WireFormat;
 }
 
-/// Defines a protocol executable by a `Session`.
-// TODO: restore the link to `Session` when `execution` is re-enabled (Phase C2).
-pub trait ExecutableProtocol<SP: SessionParameters>: ComposableProtocol<SP, OutputNode: Into<OutputNode<SP>>> {
+/// The context a protocol graph is built in.
+#[derive_where::derive_where(Debug)]
+pub struct BuildContext<SP: SessionParameters> {
+    my_id: SP::Verifier,
+}
+
+impl<SP: SessionParameters> BuildContext<SP> {
+    pub(crate) fn new(my_id: &SP::Verifier) -> Self {
+        Self { my_id: my_id.clone() }
+    }
+
+    /// The ID of the party the graph is built for.
+    ///
+    /// Note that when evidence is verified, the graph is built for the party that reported the failure.
+    pub fn my_id(&self) -> &SP::Verifier {
+        &self.my_id
+    }
+}
+
+/// The values of the secret inputs of the protocol (the [`secret_input`] nodes), by name.
+#[derive(Debug, Default)]
+pub struct SecretInputs(BTreeMap<String, Value>);
+
+impl SecretInputs {
+    /// Creates an empty set of inputs.
+    #[must_use]
+    pub fn new() -> Self {
+        Self(BTreeMap::new())
+    }
+
+    /// Adds the value of the input `name`.
+    ///
+    /// For a [`secret_input`] created inside [`with_prefix`], the name includes the prefixes (`prefix/name`).
+    #[must_use]
+    pub fn input<T: Erasable>(self, name: &str, value: T) -> Self {
+        let mut inputs = self.0;
+        inputs.insert(name.into(), Value::new(value));
+        Self(inputs)
+    }
+
+    pub(crate) fn into_inner(self) -> BTreeMap<String, Value> {
+        self.0
+    }
+}
+
+/// Defines a protocol that can be executed by a [`Session`].
+///
+/// The failure class of the protocol is the class of its output node, [`Self::Class`];
+/// [`ProvableProtocol`], [`AttributableProtocol`] and [`UnattributableProtocol`] are shorthands for the common cases.
+pub trait Protocol<SP: SessionParameters>: 'static {
+    /// The class of the output node.
+    type Class: Class;
+
     /// Public data shared by all the participants.
+    ///
+    /// The graph is built from it alone (along with the party's ID), so that evidence of a failure
+    /// can be verified by anyone knowing this data.
     type SharedData;
 
     /// Private party-specific data.
@@ -85,34 +150,34 @@ pub trait ExecutableProtocol<SP: SessionParameters>: ComposableProtocol<SP, Outp
     // we cannot guarantee that there is only one reference to it at that point.
     type Output: Clone + Erasable;
 
-    /// Decomposes the shared data object into public inputs to the protocol.
-    fn make_public_inputs(shared_data: &Self::SharedData) -> PublicInputs;
-
-    /// Decomposes the private data object into private inputs to the protocol.
-    fn make_private_inputs(private_data: &Self::PrivateData) -> PrivateInputs;
-
-    /// Reduces the shared data object to the data available at graph build time.
-    fn make_build_data(shared_data: &Self::SharedData) -> <Self as ComposableProtocol<SP>>::BuildData;
-
     /// Returns the set of all participants of the protocol.
     fn all_participants(shared_data: &Self::SharedData) -> BTreeSet<SP::Verifier>;
-}
 
-/// Defines a protocol that can be called as a subprotocol via [`call_protocol`].
-pub trait ComposableProtocol<SP: SessionParameters>: 'static {
-    /// Public shared data available at graph build time.
-    type BuildData;
+    /// Decomposes the private data object into the values of the [`secret_input`] nodes.
+    fn make_secret_inputs(private_data: &Self::PrivateData) -> SecretInputs;
 
-    /// The type of the output node of the protocol.
-    type OutputNode: Into<AnyNode<SP>> + TryFrom<AnyNode<SP>>;
-
-    /// Declares the protocol signature.
-    fn signature() -> ProtocolSignature;
-
-    /// Builds the protocol graph.
+    /// Builds the protocol graph, returning its output node.
+    #[expect(
+        clippy::type_complexity,
+        reason = "spelled out so that the class and the output type are visible"
+    )]
     fn build(
-        party_build_data: &PartyBuildData<SP>,
-        build_data: &Self::BuildData,
-        inputs: ArgNodes<SP>,
-    ) -> Result<Self::OutputNode, RuntimeError>;
+        context: &BuildContext<SP>,
+        shared_data: &Self::SharedData,
+    ) -> Result<Node<Self::Class, Scalar<SP, Self::Output>>, RuntimeError>;
 }
+
+/// A protocol whose failures can all be attributed to specific parties, with evidence.
+pub trait ProvableProtocol<SP: SessionParameters>: Protocol<SP, Class = Prov> {}
+
+impl<SP: SessionParameters, P: Protocol<SP, Class = Prov>> ProvableProtocol<SP> for P {}
+
+/// A protocol whose failures can all be attributed to specific parties, but not always with evidence.
+pub trait AttributableProtocol<SP: SessionParameters>: Protocol<SP, Class = Att> {}
+
+impl<SP: SessionParameters, P: Protocol<SP, Class = Att>> AttributableProtocol<SP> for P {}
+
+/// A protocol some of whose failures cannot be attributed to anyone.
+pub trait UnattributableProtocol<SP: SessionParameters>: Protocol<SP, Class = Unatt> {}
+
+impl<SP: SessionParameters, P: Protocol<SP, Class = Unatt>> UnattributableProtocol<SP> for P {}

@@ -6,556 +6,435 @@ use alloc::{
     vec,
     vec::Vec,
 };
+use core::fmt::Display;
 
 use super::{session::SessionData, storage::Storage};
 use crate::{
     entities::{
-        AnyTag, Args, ComputedMappingTag, ComputedScalarTag, DeserializeArgs, DeserializeFunction, LocalSignedBCTag,
-        LocalSignedDMTag, MappingFunction, MappingTag, MaybeAttributableError, MergedScalarTag, Message, MessageId,
-        ReceivedTag, RemoteSignedTag, RuntimeError, ScalarFunction, ScalarTag, SenderAttributableMappingFunction,
-        SenderAttributableWithRevealMappingFunction, SenderError, SenderErrorWithReveal, SentBCTag, SentDMTag,
-        SerializeAndSignBCFunction, SerializeAndSignDMFunction, SerializeArgs, SessionId, SignedValue, SpuriousError,
-        ThirdPartyAttributableMappingFunction, ThirdPartyAttributableScalarFunction, ThirdPartyError,
-        UnattributableError, UnattributableMappingFunction, UnattributableMappingFunctionWithRng,
-        UnattributableOptionalScalarFunction, UnattributableScalarFunction, UnattributableScalarFunctionWithRng, Value,
-        VerificationError,
+        AnyTag, ComputedMappingTag, ComputedScalarTag, FullName, MappingTag, MaybeAttributableError, Message,
+        MessageId, ReceivedTag, RemoteSignedTag, RuntimeError, ScalarTag, SenderError, SentBCTag, SentDMTag,
+        SerdeAdapter, SessionId, SignedValue, SpuriousError, Value, VerificationError, VerifiedValue,
     },
     flat_representation::{
-        CollectAction, ComputeDeserializeElementAction, ComputeMappingElementAction, ComputeScalarAction,
-        ComputeSerializeAndSignElementAction, ComputeSerializeAndSignScalarAction, MergeScalarsAction, OnError,
-        SendBCAction, SendDMAction,
+        Action, CollectAction, ComputeDeserializeElementAction, ComputeMappingElementAction, ComputeScalarAction,
+        ComputeSerializeAndSignElementAction, ComputeSerializeAndSignScalarAction, ForkOutputAction,
+        MergeScalarsAction, OnError, SendBCAction, SendDMAction,
     },
-    traced_error::TraceableResult,
+    traced_error::{Traceable, TraceableResult},
     traits::SessionParameters,
+    typed_graph::{
+        CallContext, Either, MappingFunction, NonAdversarialError, RngSource, ScalarFunction, Side,
+        UnattributableFailure,
+    },
 };
 
 #[cfg(doc)]
 use crate::protocol_user_api::Session;
 
-#[derive_where::derive_where(Debug)]
-pub(crate) struct ScalarUnattributableTask<SP: SessionParameters> {
-    store_in: ComputedScalarTag,
-    function: UnattributableScalarFunction<SP>,
-    args: Args<SP>,
+/// What is needed to turn an action into a task, besides the action itself.
+pub(crate) struct TaskContext<'a, SP: SessionParameters> {
+    pub(crate) session_id: &'a SessionId<SP>,
+    pub(crate) storage: &'a Storage<SP::Verifier>,
+    /// The signer and the source of the signing RNGs; `None` when verifying evidence
+    /// (where nothing is signed).
+    pub(crate) signing: Option<(&'a Arc<SP::Signer>, &'a RngSource<SP>)>,
 }
 
-impl<SP: SessionParameters> ScalarUnattributableTask<SP> {
-    pub fn new(store_in: ComputedScalarTag, function: UnattributableScalarFunction<SP>, args: Args<SP>) -> Self {
-        Self {
-            store_in,
-            function,
+impl<SP: SessionParameters> TaskContext<'_, SP> {
+    fn signing(&self) -> Result<(&Arc<SP::Signer>, &RngSource<SP>), RuntimeError> {
+        // This can happen if a serialization node somehow ends up in an evidence verification graph.
+        self.signing
+            .ok_or_else(|| RuntimeError::new("Attempted to sign a value in a session without a signer"))
+    }
+}
+
+/// The context of a call of the function computing the node stored in `slot`.
+fn call_context<SP: SessionParameters>(slot: &impl Display, entry: Option<&SP::Verifier>) -> CallContext<SP> {
+    CallContext {
+        slot: format!("compute:{slot}"),
+        entry: entry.cloned(),
+    }
+}
+
+/// The context used to derive the RNG for signing the value stored in `slot`.
+fn signing_context<SP: SessionParameters>(slot: &impl Display, entry: Option<&SP::Verifier>) -> CallContext<SP> {
+    CallContext {
+        slot: format!("sign:{slot}"),
+        entry: entry.cloned(),
+    }
+}
+
+#[derive_where::derive_where(Debug)]
+struct ComputeScalarTask<SP: SessionParameters> {
+    store_in: ComputedScalarTag,
+    function: ScalarFunction<SP>,
+    args: Vec<Value>,
+}
+
+impl<SP: SessionParameters> ComputeScalarTask<SP> {
+    fn new(context: &TaskContext<'_, SP>, action: ComputeScalarAction<SP>) -> Result<Self, RuntimeError> {
+        let args = context
+            .storage
+            .get_scalar_args(&action.args)
+            .or_with_context(|| format!("Failed to get the arguments for `{}` from storage", action.store_in))?;
+        Ok(Self {
+            store_in: action.store_in,
+            function: action.function,
             args,
-        }
+        })
     }
 
-    pub fn execute(self) -> SessionUpdate<SP> {
-        let store_in = ScalarTag::Computed(self.store_in);
-        match self.function.call(&self.args) {
-            Ok(result) => SessionUpdate(SessionUpdateEnum::ComputedScalar { store_in, result }),
-            Err(UnattributableError::Runtime(error)) => SessionUpdate(SessionUpdateEnum::RuntimeError(error)),
-            Err(UnattributableError::Spurious(error)) => SessionUpdate(SessionUpdateEnum::SpuriousError {
-                store_in: AnyTag::Scalar(store_in),
-                error,
+    fn execute(self) -> SessionUpdateEnum<SP> {
+        let context = call_context::<SP>(&self.store_in, None);
+        let result = match &self.function {
+            ScalarFunction::Infallible(function) => function(&self.args, &context).map_err(Into::into),
+            ScalarFunction::Attributable(function) => function(&self.args, &context).map_err(|error| match error {
+                MaybeAttributableError::Runtime(error) => TaskError::Runtime(error),
+                MaybeAttributableError::Attributable(error) => {
+                    let (guilty_party, description) = error.unpack();
+                    TaskError::Attributable {
+                        guilty_party,
+                        description,
+                    }
+                }
             }),
-        }
-    }
-}
-
-impl<SP: SessionParameters> From<ScalarUnattributableTask<SP>> for Task<SP> {
-    fn from(source: ScalarUnattributableTask<SP>) -> Self {
-        Self::Deterministic(DeterministicTask(DeterministicTaskEnum::ScalarUnattributable(source)))
-    }
-}
-
-#[derive_where::derive_where(Debug)]
-pub(crate) struct ScalarUnattributableOptionalTask<SP: SessionParameters> {
-    store_in: ComputedScalarTag,
-    function: UnattributableOptionalScalarFunction<SP>,
-    args: Args<SP>,
-}
-
-impl<SP: SessionParameters> ScalarUnattributableOptionalTask<SP> {
-    pub fn new(
-        store_in: ComputedScalarTag,
-        function: UnattributableOptionalScalarFunction<SP>,
-        args: Args<SP>,
-    ) -> Self {
-        Self {
-            store_in,
-            function,
-            args,
-        }
-    }
-
-    pub fn execute(self) -> SessionUpdate<SP> {
+            ScalarFunction::Unattributable(function) => function(&self.args, &context).map_err(Into::into),
+        };
         let store_in = ScalarTag::Computed(self.store_in);
-        match self.function.call(&self.args) {
-            Ok(result) => SessionUpdate(result.map_or_else(
-                || SessionUpdateEnum::NoActionNeeded,
-                |value| SessionUpdateEnum::ComputedScalar {
-                    store_in,
-                    result: value,
-                },
-            )),
-            Err(error) => SessionUpdate(SessionUpdateEnum::RuntimeError(error)),
+        match result {
+            Ok(result) => SessionUpdateEnum::ComputedScalar { store_in, result },
+            Err(error) => error.into_update(AnyTag::Scalar(store_in)),
         }
-    }
-}
-
-impl<SP: SessionParameters> From<ScalarUnattributableOptionalTask<SP>> for Task<SP> {
-    fn from(source: ScalarUnattributableOptionalTask<SP>) -> Self {
-        Self::Deterministic(DeterministicTask(DeterministicTaskEnum::ScalarUnattributableOptional(
-            source,
-        )))
     }
 }
 
 #[derive_where::derive_where(Debug)]
-pub(crate) struct ScalarThirdPartyAttributableTask<SP: SessionParameters> {
-    store_in: ComputedScalarTag,
-    function: ThirdPartyAttributableScalarFunction<SP>,
-    args: Args<SP>,
-}
-
-impl<SP: SessionParameters> ScalarThirdPartyAttributableTask<SP> {
-    pub fn new(
-        store_in: ComputedScalarTag,
-        function: ThirdPartyAttributableScalarFunction<SP>,
-        args: Args<SP>,
-    ) -> Self {
-        Self {
-            store_in,
-            function,
-            args,
-        }
-    }
-
-    pub fn execute(self) -> SessionUpdate<SP> {
-        let store_in = ScalarTag::Computed(self.store_in);
-        match self.function.call(&self.args) {
-            Ok(result) => SessionUpdate(SessionUpdateEnum::ComputedScalar { store_in, result }),
-            Err(MaybeAttributableError::Runtime(error)) => SessionUpdate(SessionUpdateEnum::RuntimeError(error)),
-            Err(MaybeAttributableError::Attributable(error)) => SessionUpdate(SessionUpdateEnum::ThirdPartyError {
-                store_in: AnyTag::Scalar(store_in),
-                error,
-            }),
-        }
-    }
-}
-
-impl<SP: SessionParameters> From<ScalarThirdPartyAttributableTask<SP>> for Task<SP> {
-    fn from(source: ScalarThirdPartyAttributableTask<SP>) -> Self {
-        Self::Deterministic(DeterministicTask(DeterministicTaskEnum::ScalarThirdPartyAttributable(
-            source,
-        )))
-    }
-}
-
-#[derive_where::derive_where(Debug)]
-pub(crate) struct ElementUnattributableTask<SP: SessionParameters> {
+struct ComputeElementTask<SP: SessionParameters> {
     store_in: ComputedMappingTag,
-    function: UnattributableMappingFunction<SP>,
     index: SP::Verifier,
-    args: Args<SP>,
-}
-
-impl<SP: SessionParameters> ElementUnattributableTask<SP> {
-    pub fn new(
-        store_in: ComputedMappingTag,
-        function: UnattributableMappingFunction<SP>,
-        index: SP::Verifier,
-        args: Args<SP>,
-    ) -> Self {
-        Self {
-            store_in,
-            function,
-            index,
-            args,
-        }
-    }
-
-    pub fn execute(self) -> SessionUpdate<SP> {
-        let store_in = MappingTag::Computed(self.store_in);
-        match self.function.call(&self.index, &self.args) {
-            Ok(result) => SessionUpdate(SessionUpdateEnum::ComputedMappingElement {
-                store_in,
-                index: self.index,
-                result,
-            }),
-            Err(UnattributableError::Runtime(error)) => SessionUpdate(SessionUpdateEnum::RuntimeError(error)),
-            Err(UnattributableError::Spurious(error)) => SessionUpdate(SessionUpdateEnum::SpuriousError {
-                store_in: AnyTag::Mapping(store_in),
-                error,
-            }),
-        }
-    }
-}
-
-impl<SP: SessionParameters> From<ElementUnattributableTask<SP>> for Task<SP> {
-    fn from(source: ElementUnattributableTask<SP>) -> Self {
-        Self::Deterministic(DeterministicTask(DeterministicTaskEnum::ElementUnattributable(source)))
-    }
-}
-
-#[derive_where::derive_where(Debug)]
-pub(crate) struct ElementSenderAttributableTask<SP: SessionParameters> {
-    store_in: ComputedMappingTag,
-    function: SenderAttributableMappingFunction<SP>,
-    index: SP::Verifier,
-    args: Args<SP>,
+    function: MappingFunction<SP>,
+    args: Vec<Value>,
     on_error: OnError,
 }
 
-impl<SP: SessionParameters> ElementSenderAttributableTask<SP> {
-    pub fn new(
-        store_in: ComputedMappingTag,
-        function: SenderAttributableMappingFunction<SP>,
-        index: SP::Verifier,
-        args: Args<SP>,
-        on_error: OnError,
-    ) -> Self {
-        Self {
-            store_in,
-            function,
-            index,
+impl<SP: SessionParameters> ComputeElementTask<SP> {
+    fn new(context: &TaskContext<'_, SP>, action: ComputeMappingElementAction<SP>) -> Result<Self, RuntimeError> {
+        let args = context
+            .storage
+            .get_scalar_or_mapping_args(&action.index, &action.args)
+            .or_with_context(|| format!("Failed to get the arguments for `{}` from storage", action.store_in))?;
+        Ok(Self {
+            store_in: action.store_in,
+            index: action.index,
+            function: action.function,
             args,
-            on_error,
-        }
+            on_error: action.on_error,
+        })
     }
 
-    pub fn execute(self) -> SessionUpdate<SP> {
+    fn execute(self) -> SessionUpdateEnum<SP> {
+        let context = call_context::<SP>(&self.store_in, Some(&self.index));
+        let index = &self.index;
+        let result = match &self.function {
+            MappingFunction::Infallible(function) => function(index, &self.args, &context).map_err(Into::into),
+            MappingFunction::Provable(function) | MappingFunction::Attributable(function) => {
+                function(index, &self.args, &context).map_err(|error| match error {
+                    MaybeAttributableError::Runtime(error) => TaskError::Runtime(error),
+                    MaybeAttributableError::Attributable(error) => TaskError::Sender(error),
+                })
+            }
+            MappingFunction::Unattributable(function) => function(index, &self.args, &context).map_err(Into::into),
+        };
         let store_in = MappingTag::Computed(self.store_in);
-        match self.function.call(&self.index, &self.args) {
-            Ok(result) => SessionUpdate(SessionUpdateEnum::ComputedMappingElement {
+        match result {
+            Ok(result) => SessionUpdateEnum::ComputedMappingElement {
                 store_in,
                 index: self.index,
                 result,
-            }),
-            Err(MaybeAttributableError::Runtime(error)) => SessionUpdate(SessionUpdateEnum::RuntimeError(error)),
-            Err(MaybeAttributableError::Attributable(error)) => SessionUpdate(SessionUpdateEnum::SenderError {
+            },
+            Err(TaskError::Sender(error)) => SessionUpdateEnum::SenderError {
                 store_in,
                 guilty_party: self.index,
                 error,
                 on_error: self.on_error,
-            }),
+            },
+            Err(error) => error.into_update(AnyTag::Mapping(store_in)),
         }
-    }
-}
-
-impl<SP: SessionParameters> From<ElementSenderAttributableTask<SP>> for Task<SP> {
-    fn from(source: ElementSenderAttributableTask<SP>) -> Self {
-        Self::Deterministic(DeterministicTask(DeterministicTaskEnum::ElementSenderAttributable(
-            source,
-        )))
     }
 }
 
 #[derive_where::derive_where(Debug)]
-pub(crate) struct ElementSenderAttributableWithRevealTask<SP: SessionParameters> {
-    store_in: ComputedMappingTag,
-    function: SenderAttributableWithRevealMappingFunction<SP>,
-    index: SP::Verifier,
-    args: Args<SP>,
-    on_error: OnError,
+struct SignTask<SP: SessionParameters> {
+    store_in: AnyTag,
+    index: Option<SP::Verifier>,
+    signer: Arc<SP::Signer>,
+    #[derive_where(skip)]
+    rng: SP::Rng,
+    session_id: SessionId<SP>,
+    message_name: FullName,
+    serde_adapter: SerdeAdapter<SP::WireFormat>,
+    value: Value,
 }
 
-impl<SP: SessionParameters> ElementSenderAttributableWithRevealTask<SP> {
-    pub fn new(
-        store_in: ComputedMappingTag,
-        function: SenderAttributableWithRevealMappingFunction<SP>,
-        index: SP::Verifier,
-        args: Args<SP>,
-        on_error: OnError,
-    ) -> Self {
-        Self {
-            store_in,
-            function,
-            index,
-            args,
-            on_error,
-        }
+impl<SP: SessionParameters> SignTask<SP> {
+    fn new_scalar(
+        context: &TaskContext<'_, SP>,
+        action: ComputeSerializeAndSignScalarAction<SP>,
+    ) -> Result<Self, RuntimeError> {
+        let value = context
+            .storage
+            .get_scalar(&action.data)
+            .or_with_context(|| format!("Failed to get the argument for `{}` from storage", action.store_in))?;
+        let (signer, rng_source) = context.signing()?;
+        let rng = rng_source.derive(&signing_context::<SP>(&action.store_in, None))?;
+        Ok(Self {
+            store_in: AnyTag::Scalar(action.store_in.into()),
+            index: None,
+            signer: signer.clone(),
+            rng,
+            session_id: context.session_id.clone(),
+            message_name: action.message_name,
+            serde_adapter: action.serde_adapter,
+            value,
+        })
     }
 
-    pub fn execute(self) -> SessionUpdate<SP> {
-        let store_in = MappingTag::Computed(self.store_in);
-        match self.function.call(&self.index, &self.args) {
-            Ok(result) => SessionUpdate(SessionUpdateEnum::ComputedMappingElement {
+    fn new_element(
+        context: &TaskContext<'_, SP>,
+        action: ComputeSerializeAndSignElementAction<SP>,
+    ) -> Result<Self, RuntimeError> {
+        let value = context
+            .storage
+            .get_elem(&action.data, &action.index)
+            .or_with_context(|| format!("Failed to get the argument for `{}` from storage", action.store_in))?;
+        let (signer, rng_source) = context.signing()?;
+        let rng = rng_source.derive(&signing_context::<SP>(&action.store_in, Some(&action.index)))?;
+        Ok(Self {
+            store_in: AnyTag::Mapping(action.store_in.into()),
+            index: Some(action.index),
+            signer: signer.clone(),
+            rng,
+            session_id: context.session_id.clone(),
+            message_name: action.message_name,
+            serde_adapter: action.serde_adapter,
+            value,
+        })
+    }
+
+    fn sign(&mut self) -> Result<Value, RuntimeError> {
+        let serialized = self.serde_adapter.serialize(&self.value)?;
+        let signed_value = SignedValue::new(
+            &mut self.rng,
+            self.signer.as_ref(),
+            &self.session_id,
+            &self.message_name,
+            self.index.as_ref(),
+            serialized,
+        )?;
+        Ok(Value::new(signed_value))
+    }
+
+    fn execute(mut self) -> SessionUpdateEnum<SP> {
+        let result = match self.sign() {
+            Ok(result) => result,
+            Err(error) => {
+                return SessionUpdateEnum::RuntimeError(
+                    error.with_context(format!("Failed to sign an outgoing value `{}`", self.store_in)),
+                );
+            }
+        };
+        match (self.store_in, self.index) {
+            (AnyTag::Scalar(store_in), _) => SessionUpdateEnum::ComputedScalar { store_in, result },
+            (AnyTag::Mapping(store_in), Some(index)) => SessionUpdateEnum::ComputedMappingElement {
                 store_in,
-                index: self.index,
+                index,
                 result,
-            }),
-            Err(MaybeAttributableError::Runtime(error)) => SessionUpdate(SessionUpdateEnum::RuntimeError(error)),
-            Err(MaybeAttributableError::Attributable(error)) => {
-                SessionUpdate(SessionUpdateEnum::SenderErrorWithReveal {
-                    store_in,
-                    guilty_party: self.index,
-                    error,
-                    on_error: self.on_error,
-                })
+            },
+            (AnyTag::Mapping(store_in), None) => {
+                SessionUpdateEnum::RuntimeError(RuntimeError::new(format!("Missing the entry ID for `{store_in}`")))
             }
         }
     }
 }
 
-impl<SP: SessionParameters> From<ElementSenderAttributableWithRevealTask<SP>> for Task<SP> {
-    fn from(source: ElementSenderAttributableWithRevealTask<SP>) -> Self {
-        Self::Deterministic(DeterministicTask(
-            DeterministicTaskEnum::ElementSenderAttributableWithReveal(source),
-        ))
-    }
-}
-
 #[derive_where::derive_where(Debug)]
-pub(crate) struct ElementThirdPartyAttributableTask<SP: SessionParameters> {
-    store_in: ComputedMappingTag,
-    function: ThirdPartyAttributableMappingFunction<SP>,
-    index: SP::Verifier,
-    args: Args<SP>,
-}
-
-impl<SP: SessionParameters> ElementThirdPartyAttributableTask<SP> {
-    pub fn new(
-        store_in: ComputedMappingTag,
-        function: ThirdPartyAttributableMappingFunction<SP>,
-        index: SP::Verifier,
-        args: Args<SP>,
-    ) -> Self {
-        Self {
-            store_in,
-            function,
-            index,
-            args,
-        }
-    }
-
-    pub fn execute(self) -> SessionUpdate<SP> {
-        let store_in = MappingTag::Computed(self.store_in);
-        match self.function.call(&self.index, &self.args) {
-            Ok(result) => SessionUpdate(SessionUpdateEnum::ComputedMappingElement {
-                store_in,
-                index: self.index,
-                result,
-            }),
-            Err(MaybeAttributableError::Runtime(error)) => SessionUpdate(SessionUpdateEnum::RuntimeError(error)),
-            Err(MaybeAttributableError::Attributable(error)) => SessionUpdate(SessionUpdateEnum::ThirdPartyError {
-                store_in: AnyTag::Mapping(store_in),
-                error,
-            }),
-        }
-    }
-}
-
-impl<SP: SessionParameters> From<ElementThirdPartyAttributableTask<SP>> for Task<SP> {
-    fn from(source: ElementThirdPartyAttributableTask<SP>) -> Self {
-        Self::Deterministic(DeterministicTask(DeterministicTaskEnum::ElementThirdPartyAttributable(
-            source,
-        )))
-    }
-}
-
-#[derive_where::derive_where(Debug)]
-pub(crate) struct DeserializeElementTask<SP: SessionParameters> {
+struct DeserializeElementTask<SP: SessionParameters> {
     store_in: ReceivedTag,
-    function: DeserializeFunction<SP>,
     index: SP::Verifier,
-    args: DeserializeArgs<SP>,
+    value: Value,
+    serde_adapter: SerdeAdapter<SP::WireFormat>,
+    expected_senders: BTreeSet<SP::Verifier>,
+    is_direct: bool,
     on_error: OnError,
 }
 
 impl<SP: SessionParameters> DeserializeElementTask<SP> {
-    pub fn new(
-        store_in: ReceivedTag,
-        function: DeserializeFunction<SP>,
-        index: SP::Verifier,
-        args: DeserializeArgs<SP>,
-        on_error: OnError,
-    ) -> Self {
-        Self {
-            store_in,
-            function,
-            index,
-            args,
-            on_error,
-        }
+    fn new(context: &TaskContext<'_, SP>, action: ComputeDeserializeElementAction<SP>) -> Result<Self, RuntimeError> {
+        let value = context
+            .storage
+            .get_elem(&action.data.into(), &action.index)
+            .or_with_context(|| format!("Failed to get the argument for `{}` from storage", action.store_in))?;
+        Ok(Self {
+            store_in: action.store_in,
+            index: action.index,
+            value,
+            serde_adapter: action.serde_adapter,
+            expected_senders: action.expected_senders,
+            is_direct: action.is_direct,
+            on_error: action.on_error,
+        })
     }
 
-    pub fn execute(self) -> SessionUpdate<SP> {
+    fn deserialize(&self) -> Result<Value, MaybeAttributableError<SenderError>> {
+        let verified_value = self.value.downcast_ref::<VerifiedValue<SP>>()?;
+
+        match (self.is_direct, verified_value.metadata().destination()) {
+            (true, None) => {
+                return Err(SenderError::new("Expected a direct message, but got a broadcast message").into());
+            }
+            (false, Some(_)) => {
+                return Err(SenderError::new("Expected a broadcast message, but got a direct message").into());
+            }
+            _ => {}
+        }
+
+        if !self.expected_senders.contains(verified_value.source()) {
+            return Err(
+                SenderError::new(format!("Expected senders do not include {:?}", verified_value.source())).into(),
+            );
+        }
+
+        let value = self
+            .serde_adapter
+            .deserialize(verified_value.serialized_value())
+            .map_err(|error| SenderError::new(format!("Failed to deserialize the value: {error}")))?;
+
+        Ok(value)
+    }
+
+    fn execute(self) -> SessionUpdateEnum<SP> {
+        let result = self.deserialize();
         let store_in = MappingTag::Received(self.store_in);
-        match self.function.call(&self.args) {
-            Ok(result) => SessionUpdate(SessionUpdateEnum::ComputedMappingElement {
+        match result {
+            Ok(result) => SessionUpdateEnum::ComputedMappingElement {
                 store_in,
                 index: self.index,
                 result,
-            }),
-            Err(MaybeAttributableError::Runtime(error)) => SessionUpdate(SessionUpdateEnum::RuntimeError(error)),
-            Err(MaybeAttributableError::Attributable(error)) => SessionUpdate(SessionUpdateEnum::SenderError {
+            },
+            Err(MaybeAttributableError::Runtime(error)) => SessionUpdateEnum::RuntimeError(error),
+            Err(MaybeAttributableError::Attributable(error)) => SessionUpdateEnum::SenderError {
                 store_in,
                 guilty_party: self.index,
                 error,
                 on_error: self.on_error,
-            }),
+            },
         }
     }
 }
 
-impl<SP: SessionParameters> From<DeserializeElementTask<SP>> for Task<SP> {
-    fn from(source: DeserializeElementTask<SP>) -> Self {
-        Self::Deterministic(DeterministicTask(DeterministicTaskEnum::DeserializeElement(source)))
-    }
+/// Errors of user functions, unified.
+enum TaskError<SP: SessionParameters> {
+    Runtime(RuntimeError),
+    Spurious(SpuriousError),
+    Unattributable(String),
+    Attributable {
+        guilty_party: SP::Verifier,
+        description: String,
+    },
+    Sender(SenderError),
 }
 
-#[derive_where::derive_where(Debug)]
-pub(crate) struct RngScalarUnattributableTask<SP: SessionParameters> {
-    store_in: ComputedScalarTag,
-    function: UnattributableScalarFunctionWithRng<SP>,
-    args: Args<SP>,
-}
-
-impl<SP: SessionParameters> RngScalarUnattributableTask<SP> {
-    pub fn new(store_in: ComputedScalarTag, function: UnattributableScalarFunctionWithRng<SP>, args: Args<SP>) -> Self {
-        Self {
-            store_in,
-            function,
-            args,
-        }
-    }
-
-    pub fn execute(self, rng: &mut SP::Rng) -> SessionUpdate<SP> {
-        let store_in = ScalarTag::Computed(self.store_in);
-        match self.function.call(rng, &self.args) {
-            Ok(result) => SessionUpdate(SessionUpdateEnum::ComputedScalar { store_in, result }),
-            Err(UnattributableError::Runtime(error)) => SessionUpdate(SessionUpdateEnum::RuntimeError(error)),
-            Err(UnattributableError::Spurious(error)) => SessionUpdate(SessionUpdateEnum::SpuriousError {
-                store_in: AnyTag::Scalar(store_in),
-                error,
-            }),
-        }
-    }
-}
-
-impl<SP: SessionParameters> From<RngScalarUnattributableTask<SP>> for Task<SP> {
-    fn from(source: RngScalarUnattributableTask<SP>) -> Self {
-        Self::Randomized(RandomizedTask(RandomizedTaskEnum::ScalarUnattributable(source)))
-    }
-}
-
-#[derive_where::derive_where(Debug)]
-pub(crate) struct RngElementUnattributableTask<SP: SessionParameters> {
-    store_in: ComputedMappingTag,
-    function: UnattributableMappingFunctionWithRng<SP>,
-    index: SP::Verifier,
-    args: Args<SP>,
-}
-
-impl<SP: SessionParameters> RngElementUnattributableTask<SP> {
-    pub fn new(
-        store_in: ComputedMappingTag,
-        function: UnattributableMappingFunctionWithRng<SP>,
-        index: SP::Verifier,
-        args: Args<SP>,
-    ) -> Self {
-        Self {
-            store_in,
-            function,
-            index,
-            args,
-        }
-    }
-
-    pub fn execute(self, rng: &mut SP::Rng) -> SessionUpdate<SP> {
-        let store_in = MappingTag::Computed(self.store_in);
-        match self.function.call(rng, &self.index, &self.args) {
-            Ok(result) => SessionUpdate(SessionUpdateEnum::ComputedMappingElement {
+impl<SP: SessionParameters> TaskError<SP> {
+    fn into_update(self, store_in: AnyTag) -> SessionUpdateEnum<SP> {
+        match self {
+            Self::Runtime(error) => SessionUpdateEnum::RuntimeError(error),
+            Self::Spurious(error) => SessionUpdateEnum::SpuriousError { store_in, error },
+            Self::Unattributable(description) => SessionUpdateEnum::UnattributableFailure { store_in, description },
+            Self::Attributable {
+                guilty_party,
+                description,
+            } => SessionUpdateEnum::AttributableError {
                 store_in,
-                index: self.index,
-                result,
-            }),
-            Err(UnattributableError::Runtime(error)) => SessionUpdate(SessionUpdateEnum::RuntimeError(error)),
-            Err(UnattributableError::Spurious(error)) => SessionUpdate(SessionUpdateEnum::SpuriousError {
-                store_in: AnyTag::Mapping(store_in),
-                error,
-            }),
+                guilty_party,
+                description,
+            },
+            // Only produced by mapping functions, which handle it themselves.
+            Self::Sender(error) => SessionUpdateEnum::RuntimeError(RuntimeError::new(format!(
+                "Unexpected sender error for `{store_in}`: {error}"
+            ))),
         }
     }
 }
 
-impl<SP: SessionParameters> From<RngElementUnattributableTask<SP>> for Task<SP> {
-    fn from(source: RngElementUnattributableTask<SP>) -> Self {
-        Self::Randomized(RandomizedTask(RandomizedTaskEnum::ElementUnattributable(source)))
-    }
-}
-
-#[derive_where::derive_where(Debug)]
-pub(crate) struct SerializeAndSignScalarTask<SP: SessionParameters> {
-    store_in: LocalSignedBCTag,
-    function: SerializeAndSignBCFunction<SP>,
-    args: SerializeArgs<SP>,
-}
-
-impl<SP: SessionParameters> SerializeAndSignScalarTask<SP> {
-    pub fn new(store_in: LocalSignedBCTag, function: SerializeAndSignBCFunction<SP>, args: SerializeArgs<SP>) -> Self {
-        Self {
-            store_in,
-            function,
-            args,
-        }
-    }
-
-    pub fn execute(self, rng: &mut SP::Rng) -> SessionUpdate<SP> {
-        let store_in = ScalarTag::LocalSigned(self.store_in);
-        match self.function.call(rng, &self.args) {
-            Ok(result) => SessionUpdate(SessionUpdateEnum::ComputedScalar { store_in, result }),
-            Err(error) => SessionUpdate(SessionUpdateEnum::RuntimeError(error)),
+impl<SP: SessionParameters> From<NonAdversarialError> for TaskError<SP> {
+    fn from(source: NonAdversarialError) -> Self {
+        match source {
+            NonAdversarialError::Runtime(error) => Self::Runtime(error),
+            NonAdversarialError::Spurious(error) => Self::Spurious(error),
         }
     }
 }
 
-impl<SP: SessionParameters> From<SerializeAndSignScalarTask<SP>> for Task<SP> {
-    fn from(source: SerializeAndSignScalarTask<SP>) -> Self {
-        Self::Randomized(RandomizedTask(RandomizedTaskEnum::SerializeAndSignScalar(source)))
-    }
-}
-
-#[derive_where::derive_where(Debug)]
-pub(crate) struct SerializeAndSignElementTask<SP: SessionParameters> {
-    store_in: LocalSignedDMTag,
-    function: SerializeAndSignDMFunction<SP>,
-    index: SP::Verifier,
-    args: SerializeArgs<SP>,
-}
-
-impl<SP: SessionParameters> SerializeAndSignElementTask<SP> {
-    pub fn new(
-        store_in: LocalSignedDMTag,
-        function: SerializeAndSignDMFunction<SP>,
-        index: SP::Verifier,
-        args: SerializeArgs<SP>,
-    ) -> Self {
-        Self {
-            store_in,
-            function,
-            index,
-            args,
-        }
-    }
-
-    pub fn execute(self, rng: &mut SP::Rng) -> SessionUpdate<SP> {
-        let store_in = MappingTag::LocalSigned(self.store_in);
-        match self.function.call(rng, &self.index, &self.args) {
-            Ok(result) => SessionUpdate(SessionUpdateEnum::ComputedMappingElement {
-                store_in,
-                index: self.index,
-                result,
-            }),
-            Err(error) => SessionUpdate(SessionUpdateEnum::RuntimeError(error)),
+impl<SP: SessionParameters> From<UnattributableFailure> for TaskError<SP> {
+    fn from(source: UnattributableFailure) -> Self {
+        match source {
+            UnattributableFailure::Runtime(error) => Self::Runtime(error),
+            UnattributableFailure::Spurious(error) => Self::Spurious(error),
+            UnattributableFailure::Failure(description) => Self::Unattributable(description),
         }
     }
 }
 
-impl<SP: SessionParameters> From<SerializeAndSignElementTask<SP>> for Task<SP> {
-    fn from(source: SerializeAndSignElementTask<SP>) -> Self {
-        Self::Randomized(RandomizedTask(RandomizedTaskEnum::SerializeAndSignElement(source)))
-    }
+/// Takes the value of one side of a fork.
+fn fork_output<SP: SessionParameters>(
+    storage: &Storage<SP::Verifier>,
+    action: ForkOutputAction,
+) -> Result<SessionUpdateEnum<SP>, RuntimeError> {
+    let value = storage
+        .get_scalar(&action.fork.into())
+        .or_with_context(|| format!("Failed to get the argument for `{}` from storage", action.store_in))?;
+    let value = value
+        .downcast_ref::<Either<Value, Value>>()
+        .or_with_context(|| format!("Failed to downcast the fork value for `{}`", action.store_in))?;
+    let result = match (value, action.side) {
+        (Either::Left(value), Side::Left) | (Either::Right(value), Side::Right) => value.clone(),
+        // The fork returned the other side, so this node will never have a value.
+        _ => return Ok(SessionUpdateEnum::NoActionNeeded),
+    };
+    Ok(SessionUpdateEnum::ComputedScalar {
+        store_in: action.store_in.into(),
+        result,
+    })
+}
+
+/// Takes the value of whichever side of the merge is ready.
+fn merge<SP: SessionParameters>(
+    storage: &Storage<SP::Verifier>,
+    action: MergeScalarsAction,
+) -> Result<SessionUpdateEnum<SP>, RuntimeError> {
+    let (side, value) = storage
+        .get_either(&action.left, &action.right)
+        .or_with_context(|| format!("Failed to get the argument for `{}` from storage", action.store_in))?;
+    let result = (action.make)(side, value).or_with_context(|| format!("Failed to merge `{}`", action.store_in))?;
+    Ok(SessionUpdateEnum::ComputedScalar {
+        store_in: action.store_in.into(),
+        result,
+    })
+}
+
+/// Collects the ready entries of a mapping.
+fn collect<SP: SessionParameters>(
+    storage: &Storage<SP::Verifier>,
+    action: CollectAction<SP>,
+) -> Result<SessionUpdateEnum<SP>, RuntimeError> {
+    let entries = storage
+        .get_entries(&action.values, &action.sources)
+        .or_with_context(|| format!("Failed to get the argument for `{}` from storage", action.store_in))?;
+    let result = (action.make)(entries).or_with_context(|| format!("Failed to collect `{}`", action.store_in))?;
+    Ok(SessionUpdateEnum::ComputedScalar {
+        store_in: action.store_in,
+        result,
+    })
 }
 
 /// An object enapsulating a task of sending message(s).
@@ -589,10 +468,7 @@ impl<SP: SessionParameters> SendTaskKind<SP> {
 }
 
 impl<SP: SessionParameters> SendTask<SP> {
-    pub(crate) fn from_send_bc_action(
-        storage: &Storage<SP::Verifier>,
-        action: SendBCAction<SP>,
-    ) -> Result<Self, RuntimeError> {
+    fn from_send_bc_action(storage: &Storage<SP::Verifier>, action: SendBCAction<SP>) -> Result<Self, RuntimeError> {
         let value = storage
             .get_scalar(&ScalarTag::from(action.to_send))
             .or_with_context(|| format!("Failed to get the argument for `{}` from storage", action.store_in))?;
@@ -608,10 +484,7 @@ impl<SP: SessionParameters> SendTask<SP> {
         })
     }
 
-    pub(crate) fn from_send_dm_action(
-        storage: &Storage<SP::Verifier>,
-        action: SendDMAction<SP>,
-    ) -> Result<Self, RuntimeError> {
+    fn from_send_dm_action(storage: &Storage<SP::Verifier>, action: SendDMAction<SP>) -> Result<Self, RuntimeError> {
         let value = storage
             .get_elem(&MappingTag::from(action.to_send), &action.destination)
             .or_with_context(|| format!("Failed to get the argument for `{}` from storage", action.store_in))?;
@@ -701,7 +574,7 @@ impl<SP: SessionParameters> PreprocessMessageTask<SP> {
         }
     }
 
-    pub fn execute(self) -> SessionUpdate<SP> {
+    fn execute(self) -> SessionUpdateEnum<SP> {
         // Before storing the value in the database, we check for the failures that are unattributable at this level.
         // In case of a failure all we can do is report the message ID and let the user deal with it
         // if their transport protocol allows it.
@@ -714,10 +587,10 @@ impl<SP: SessionParameters> PreprocessMessageTask<SP> {
         // If it is not, even if we detect something provably wrong with it,
         // the proof will be useless.
         if !self.session_data.participants.contains(self.signed_value.source()) {
-            return SessionUpdate(SessionUpdateEnum::MessageError {
+            return SessionUpdateEnum::MessageError {
                 message_id: self.message_id,
                 description: format!("A sender {source:?} is not one of the participants"),
-            });
+            };
         }
 
         // This is just a pre-check for the errors that are not attributable to the sender.
@@ -728,181 +601,89 @@ impl<SP: SessionParameters> PreprocessMessageTask<SP> {
             // Check that the message is addressed to a correct destination (one that this node manages).
             // If it is not, it may be a replay attack.
             if !self.session_data.local_participants.contains(destination) {
-                return SessionUpdate(SessionUpdateEnum::MessageError {
+                return SessionUpdateEnum::MessageError {
                     message_id: self.message_id,
                     description: format!(
                         "A destination {:?} is not one of the local participants",
                         self.signed_value.metadata().destination()
                     ),
-                });
+                };
             }
         }
 
         // Check that the value belongs to the this session.
         // If it does not, it may be a replay attack.
         if self.signed_value.metadata().session_id() != &self.session_data.id {
-            return SessionUpdate(SessionUpdateEnum::MessageError {
+            return SessionUpdateEnum::MessageError {
                 message_id: self.message_id,
                 description: "Invalid session ID".into(),
-            });
+            };
         }
 
         // Verify the value signature.
         let verified_value = match self.signed_value.verify(&self.message_id) {
             Ok(value) => value,
-            Err(VerificationError::Runtime(error)) => return SessionUpdate(SessionUpdateEnum::RuntimeError(error)),
+            Err(VerificationError::Runtime(error)) => return SessionUpdateEnum::RuntimeError(error),
             Err(VerificationError::SignatureMismatch) => {
-                return SessionUpdate(SessionUpdateEnum::MessageError {
+                return SessionUpdateEnum::MessageError {
                     message_id: self.message_id.clone(),
                     description: format!("Verification error for a message from {source:?}"),
-                });
+                };
             }
         };
 
         let store_in = RemoteSignedTag::new_with_full_name(verified_value.metadata().full_name());
         let value = Value::new(verified_value);
 
-        SessionUpdate(SessionUpdateEnum::Preprocessed {
+        SessionUpdateEnum::Preprocessed {
             store_in: MappingTag::RemoteSigned(store_in),
             source,
             value,
-        })
-    }
-}
-
-impl<SP: SessionParameters> From<PreprocessMessageTask<SP>> for Task<SP> {
-    fn from(source: PreprocessMessageTask<SP>) -> Self {
-        Self::Deterministic(DeterministicTask(DeterministicTaskEnum::PreprocessMessage(source)))
-    }
-}
-
-#[derive(Debug)]
-pub(crate) struct MergeScalarsTask {
-    store_in: MergedScalarTag,
-    result: Value,
-}
-
-impl MergeScalarsTask {
-    fn new<SP: SessionParameters>(
-        storage: &Storage<SP::Verifier>,
-        action: MergeScalarsAction,
-    ) -> Result<Self, RuntimeError> {
-        let result = storage
-            .get_one_or_both_as_value(&action.left, &action.right)
-            .or_with_context(|| format!("Failed to get the argument for `{}` from storage", action.store_in))?;
-        Ok(Self {
-            store_in: action.store_in,
-            result,
-        })
-    }
-
-    fn execute<SP: SessionParameters>(self) -> SessionUpdate<SP> {
-        SessionUpdate(SessionUpdateEnum::MergedScalars {
-            store_in: self.store_in,
-            result: self.result,
-        })
-    }
-}
-
-impl<SP: SessionParameters> From<MergeScalarsTask> for Task<SP> {
-    fn from(source: MergeScalarsTask) -> Self {
-        Self::Deterministic(DeterministicTask(DeterministicTaskEnum::MergeScalars(source)))
-    }
-}
-
-#[derive(Debug)]
-pub(crate) struct CollectTask {
-    store_in: ScalarTag,
-    result: Value,
-}
-
-impl CollectTask {
-    fn new<SP: SessionParameters>(
-        storage: &Storage<SP::Verifier>,
-        action: CollectAction<SP>,
-    ) -> Result<Self, RuntimeError> {
-        let result = storage
-            .get_mapping_as_value(&action.values, &action.sources)
-            .or_with_context(|| format!("Failed to get the argument for `{}` from storage", action.store_in))?;
-        Ok(Self {
-            store_in: action.store_in,
-            result,
-        })
-    }
-
-    fn execute<SP: SessionParameters>(self) -> SessionUpdate<SP> {
-        SessionUpdate(SessionUpdateEnum::Collected {
-            store_in: self.store_in,
-            result: self.result,
-        })
-    }
-}
-
-impl<SP: SessionParameters> From<CollectTask> for Task<SP> {
-    fn from(source: CollectTask) -> Self {
-        Self::Deterministic(DeterministicTask(DeterministicTaskEnum::Collect(source)))
+        }
     }
 }
 
 #[derive_where::derive_where(Debug)]
 enum DeterministicTaskEnum<SP: SessionParameters> {
-    ScalarUnattributable(ScalarUnattributableTask<SP>),
-    ScalarUnattributableOptional(ScalarUnattributableOptionalTask<SP>),
-    ScalarThirdPartyAttributable(ScalarThirdPartyAttributableTask<SP>),
-    ElementUnattributable(ElementUnattributableTask<SP>),
-    ElementSenderAttributable(ElementSenderAttributableTask<SP>),
-    ElementSenderAttributableWithReveal(ElementSenderAttributableWithRevealTask<SP>),
-    ElementThirdPartyAttributable(ElementThirdPartyAttributableTask<SP>),
+    ComputeScalar(ComputeScalarTask<SP>),
+    ComputeElement(ComputeElementTask<SP>),
+    Sign(SignTask<SP>),
     DeserializeElement(DeserializeElementTask<SP>),
     PreprocessMessage(PreprocessMessageTask<SP>),
-    MergeScalars(MergeScalarsTask),
-    Collect(CollectTask),
+    /// The result is already known (a merge, a collect, or a fork output), and only has to be stored.
+    Ready(SessionUpdateEnum<SP>),
 }
 
-/// An object encapsulating a deterministic task (one that does not require an RNG).
+/// An object encapsulating a computation.
+///
+/// The result does not depend on when or where the task is executed:
+/// if randomness is needed, the RNG is derived deterministically from the session's random seed.
 #[derive_where::derive_where(Debug)]
 pub struct DeterministicTask<SP: SessionParameters>(DeterministicTaskEnum<SP>);
 
 impl<SP: SessionParameters> DeterministicTask<SP> {
     /// Executes the task and returns a result to be passed back to the session.
     pub fn execute(self) -> SessionUpdate<SP> {
-        match self.0 {
-            DeterministicTaskEnum::ScalarUnattributable(task) => task.execute(),
-            DeterministicTaskEnum::ScalarUnattributableOptional(task) => task.execute(),
-            DeterministicTaskEnum::ScalarThirdPartyAttributable(task) => task.execute(),
-            DeterministicTaskEnum::ElementUnattributable(task) => task.execute(),
-            DeterministicTaskEnum::ElementSenderAttributable(task) => task.execute(),
-            DeterministicTaskEnum::ElementSenderAttributableWithReveal(task) => task.execute(),
-            DeterministicTaskEnum::ElementThirdPartyAttributable(task) => task.execute(),
+        SessionUpdate(match self.0 {
+            DeterministicTaskEnum::ComputeScalar(task) => task.execute(),
+            DeterministicTaskEnum::ComputeElement(task) => task.execute(),
+            DeterministicTaskEnum::Sign(task) => task.execute(),
             DeterministicTaskEnum::DeserializeElement(task) => task.execute(),
             DeterministicTaskEnum::PreprocessMessage(task) => task.execute(),
-            DeterministicTaskEnum::MergeScalars(task) => task.execute(),
-            DeterministicTaskEnum::Collect(task) => task.execute(),
-        }
+            DeterministicTaskEnum::Ready(update) => update,
+        })
     }
 }
 
-#[derive_where::derive_where(Debug)]
-enum RandomizedTaskEnum<SP: SessionParameters> {
-    ScalarUnattributable(RngScalarUnattributableTask<SP>),
-    ElementUnattributable(RngElementUnattributableTask<SP>),
-    SerializeAndSignScalar(SerializeAndSignScalarTask<SP>),
-    SerializeAndSignElement(SerializeAndSignElementTask<SP>),
+impl<SP: SessionParameters> From<DeterministicTaskEnum<SP>> for Task<SP> {
+    fn from(source: DeterministicTaskEnum<SP>) -> Self {
+        Self::Deterministic(DeterministicTask(source))
+    }
 }
 
-/// An object encapsulating a randomized task (one that requires and RNG).
-#[derive_where::derive_where(Debug)]
-pub struct RandomizedTask<SP: SessionParameters>(RandomizedTaskEnum<SP>);
-
-impl<SP: SessionParameters> RandomizedTask<SP> {
-    /// Executes the task and returns a result to be passed back to the session.
-    pub fn execute(self, rng: &mut SP::Rng) -> SessionUpdate<SP> {
-        match self.0 {
-            RandomizedTaskEnum::ScalarUnattributable(task) => task.execute(rng),
-            RandomizedTaskEnum::ElementUnattributable(task) => task.execute(rng),
-            RandomizedTaskEnum::SerializeAndSignScalar(task) => task.execute(rng),
-            RandomizedTaskEnum::SerializeAndSignElement(task) => task.execute(rng),
-        }
+impl<SP: SessionParameters> From<PreprocessMessageTask<SP>> for Task<SP> {
+    fn from(source: PreprocessMessageTask<SP>) -> Self {
+        DeterministicTaskEnum::PreprocessMessage(source).into()
     }
 }
 
@@ -911,141 +692,36 @@ impl<SP: SessionParameters> RandomizedTask<SP> {
 pub enum Task<SP: SessionParameters> {
     /// Send an outgoing message.
     Send(SendTask<SP>),
-    /// Perform a dererministic computation.
+    /// Perform a computation.
     Deterministic(DeterministicTask<SP>),
-    /// Perform a computation that needs access to an RNG.
-    Randomized(RandomizedTask<SP>),
 }
 
 impl<SP: SessionParameters> Task<SP> {
-    pub(crate) fn from_compute_scalar_action(
-        session_id: &SessionId<SP>,
-        session_verifier: &SP::Verifier,
-        storage: &Storage<SP::Verifier>,
-        action: ComputeScalarAction<SP>,
-    ) -> Result<Self, RuntimeError> {
-        let arg_values = storage
-            .get_scalar_args(action.args)
-            .or_with_context(|| format!("Failed to get the arguments for `{}` from storage", action.store_in))?;
-        let args = Args::new(session_id, session_verifier, arg_values);
-
-        Ok(match action.function {
-            ScalarFunction::Unattributable(function) => {
-                ScalarUnattributableTask::new(action.store_in, function, args).into()
+    pub(crate) fn from_action(context: &TaskContext<'_, SP>, action: Action<SP>) -> Result<Self, RuntimeError> {
+        let storage = context.storage;
+        let task = match action {
+            Action::ComputeScalar(action) => {
+                DeterministicTaskEnum::ComputeScalar(ComputeScalarTask::new(context, action)?)
             }
-            ScalarFunction::UnattributableOptional(function) => {
-                ScalarUnattributableOptionalTask::new(action.store_in, function, args).into()
+            Action::ForkOutput(action) => DeterministicTaskEnum::Ready(fork_output(storage, action)?),
+            Action::ComputeMappingElement(action) => {
+                DeterministicTaskEnum::ComputeElement(ComputeElementTask::new(context, action)?)
             }
-            ScalarFunction::UnattributableWithRng(function) => {
-                RngScalarUnattributableTask::new(action.store_in, function, args).into()
+            Action::ComputeSerializeAndSignScalar(action) => {
+                DeterministicTaskEnum::Sign(SignTask::new_scalar(context, action)?)
             }
-            ScalarFunction::ThirdPartyAttributable(function) => {
-                ScalarThirdPartyAttributableTask::new(action.store_in, function, args).into()
+            Action::ComputeSerializeAndSignElement(action) => {
+                DeterministicTaskEnum::Sign(SignTask::new_element(context, action)?)
             }
-        })
-    }
-
-    pub(crate) fn from_compute_mapping_element_action(
-        session_id: &SessionId<SP>,
-        session_verifier: &SP::Verifier,
-        storage: &Storage<SP::Verifier>,
-        action: ComputeMappingElementAction<SP>,
-    ) -> Result<Self, RuntimeError> {
-        let arg_values = storage
-            .get_scalar_or_mapping_args(&action.index, action.args)
-            .or_with_context(|| format!("Failed to get the arguments for `{}` from storage", action.store_in))?;
-        let args = Args::new(session_id, session_verifier, arg_values);
-        Ok(match action.function {
-            MappingFunction::Unattributable(function) => {
-                ElementUnattributableTask::new(action.store_in, function, action.index, args).into()
+            Action::ComputeDeserializeElement(action) => {
+                DeterministicTaskEnum::DeserializeElement(DeserializeElementTask::new(context, action)?)
             }
-            MappingFunction::UnattributableWithRng(function) => {
-                RngElementUnattributableTask::new(action.store_in, function, action.index, args).into()
-            }
-            MappingFunction::SenderAttributable(function) => {
-                ElementSenderAttributableTask::new(action.store_in, function, action.index, args, action.on_error)
-                    .into()
-            }
-            MappingFunction::SenderAttributableWithReveal(function) => ElementSenderAttributableWithRevealTask::new(
-                action.store_in,
-                function,
-                action.index,
-                args,
-                action.on_error,
-            )
-            .into(),
-            MappingFunction::ThirdPartyAttributable(function) => {
-                ElementThirdPartyAttributableTask::new(action.store_in, function, action.index, args).into()
-            }
-        })
-    }
-
-    pub(crate) fn from_compute_serialize_and_sign_scalar_action(
-        signer: &Arc<SP::Signer>,
-        session_id: &SessionId<SP>,
-        storage: &Storage<SP::Verifier>,
-        action: ComputeSerializeAndSignScalarAction<SP>,
-    ) -> Result<Self, RuntimeError> {
-        let value = storage
-            .get_scalar(&action.data)
-            .or_with_context(|| format!("Failed to get the argument for `{}` from storage", action.data))?;
-
-        let args = SerializeArgs::new(signer, session_id, action.message_name, action.serde_adapter, value);
-        Ok(SerializeAndSignScalarTask::new(action.store_in, action.function, args).into())
-    }
-
-    pub(crate) fn from_compute_serialize_and_sign_element_action(
-        signer: &Arc<SP::Signer>,
-        session_id: &SessionId<SP>,
-        storage: &Storage<SP::Verifier>,
-        action: ComputeSerializeAndSignElementAction<SP>,
-    ) -> Result<Self, RuntimeError> {
-        let value = match action.data {
-            AnyTag::Scalar(tag) => storage.get_scalar(&tag),
-            AnyTag::Mapping(tag) => storage.get_elem(&tag, &action.index),
-        }
-        .or_with_context(|| format!("Failed to get the argument for `{}` from storage", action.store_in))?;
-
-        let args = SerializeArgs::new(signer, session_id, action.message_name, action.serde_adapter, value);
-        Ok(SerializeAndSignElementTask::new(action.store_in, action.function, action.index, args).into())
-    }
-
-    pub(crate) fn from_compute_deserialize_element_action(
-        storage: &Storage<SP::Verifier>,
-        action: ComputeDeserializeElementAction<SP>,
-    ) -> Result<Self, RuntimeError> {
-        let value = storage
-            .get_elem(&MappingTag::from(action.data), &action.index)
-            .or_with_context(|| format!("Failed to get the argument for `{}` from storage", action.store_in))?;
-        let args = DeserializeArgs::new(&action.expected_senders, action.serde_adapter, value);
-        Ok(DeserializeElementTask::new(action.store_in, action.function, action.index, args, action.on_error).into())
-    }
-
-    pub(crate) fn from_send_bc_action(
-        storage: &Storage<SP::Verifier>,
-        action: SendBCAction<SP>,
-    ) -> Result<Self, RuntimeError> {
-        Ok(SendTask::from_send_bc_action(storage, action)?.into())
-    }
-
-    pub(crate) fn from_send_dm_action(
-        storage: &Storage<SP::Verifier>,
-        action: SendDMAction<SP>,
-    ) -> Result<Self, RuntimeError> {
-        Ok(SendTask::from_send_dm_action(storage, action)?.into())
-    }
-
-    pub(crate) fn from_merge_scalars_action(
-        storage: &Storage<SP::Verifier>,
-        action: MergeScalarsAction,
-    ) -> Result<Self, RuntimeError> {
-        Ok(MergeScalarsTask::new::<SP>(storage, action)?.into())
-    }
-    pub(crate) fn from_collect_action(
-        storage: &Storage<SP::Verifier>,
-        action: CollectAction<SP>,
-    ) -> Result<Self, RuntimeError> {
-        Ok(CollectTask::new(storage, action)?.into())
+            Action::SendBC(action) => return Ok(SendTask::from_send_bc_action(storage, action)?.into()),
+            Action::SendDM(action) => return Ok(SendTask::from_send_dm_action(storage, action)?.into()),
+            Action::Collect(action) => DeterministicTaskEnum::Ready(collect(storage, action)?),
+            Action::MergeScalar(action) => DeterministicTaskEnum::Ready(merge(storage, action)?),
+        };
+        Ok(task.into())
     }
 }
 
@@ -1110,21 +786,23 @@ pub(crate) enum SessionUpdateEnum<SP: SessionParameters> {
         store_in: AnyTag,
         error: SpuriousError,
     },
+    /// A failure of an `sf-u`/`mf-u` function: cannot be blamed on anyone, and the session cannot continue.
+    UnattributableFailure {
+        store_in: AnyTag,
+        description: String,
+    },
+    /// A failure of a mapping function (or a deserialization) blamed on the party whose entry was computed.
     SenderError {
         store_in: MappingTag,
         guilty_party: SP::Verifier,
         error: SenderError,
         on_error: OnError,
     },
-    SenderErrorWithReveal {
-        store_in: MappingTag,
-        guilty_party: SP::Verifier,
-        error: SenderErrorWithReveal<SP>,
-        on_error: OnError,
-    },
-    ThirdPartyError {
+    /// A failure of an `sf-a` function: blamed on a party, but without evidence.
+    AttributableError {
         store_in: AnyTag,
-        error: ThirdPartyError<SP>,
+        guilty_party: SP::Verifier,
+        description: String,
     },
     MessageError {
         message_id: MessageId<SP>,
@@ -1133,13 +811,5 @@ pub(crate) enum SessionUpdateEnum<SP: SessionParameters> {
     ExternalBan {
         party_id: SP::Verifier,
         reason: String,
-    },
-    MergedScalars {
-        store_in: MergedScalarTag,
-        result: Value,
-    },
-    Collected {
-        store_in: ScalarTag,
-        result: Value,
     },
 }

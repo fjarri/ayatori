@@ -17,15 +17,15 @@ type SP = TestSessionParams<BinaryFormat, ChaCha8Rng>;
 
 #[test]
 fn when_on_fresh_node() {
-    let x = public_input::<SP, u64>("x");
+    let x = public_input::<SP, u64>("x", 0);
     let y = compute_scalar_public("y", (), |()| Ok(1u64));
     assert!(y.when(&x).is_ok());
 }
 
 #[test]
 fn when_on_used_node() {
-    let x = public_input::<SP, u64>("x");
-    let d = public_input::<SP, u64>("d");
+    let x = public_input::<SP, u64>("x", 0);
+    let d = public_input::<SP, u64>("d", 0);
     let _y = compute_scalar_public("y", &x, |x| Ok(*x));
     let error = x.when(&d).unwrap_err();
     assert!(alloc::format!("{error}").contains("already used"));
@@ -33,8 +33,8 @@ fn when_on_used_node() {
 
 #[test]
 fn when_on_node_used_as_dependency() {
-    let x = public_input::<SP, u64>("x");
-    let d = public_input::<SP, u64>("d");
+    let x = public_input::<SP, u64>("x", 0);
+    let d = public_input::<SP, u64>("d", 0);
     let y = compute_scalar_public("y", (), |()| Ok(1u64));
     let _y = y.when(&x).unwrap();
     assert!(x.when(&d).is_err());
@@ -43,13 +43,13 @@ fn when_on_node_used_as_dependency() {
 #[test]
 fn when_on_mapping_and_sent() {
     let all_parties = BTreeSet::new();
-    let d = public_input::<SP, u64>("d");
+    let d = public_input::<SP, u64>("d", 0);
     let m = compute_mapping_public("m", (), |_id, ()| Ok(1u64));
     assert!(m.when(&d).is_ok());
 
     let (out, _in) = broadcast_message::<SP, u64>("x");
     let sent = out.send(&d, &all_parties);
-    let e = public_input::<SP, u64>("e");
+    let e = public_input::<SP, u64>("e", 0);
     let sent = sent.when(&e).unwrap();
     // A `sent` node used as a dependency cannot get more dependencies.
     let y = compute_scalar_public("y", (), |()| Ok(1u64));
@@ -97,7 +97,7 @@ fn wrong_argument_shape_is_caught() {
 }
 
 fn fork_public(name: &str) -> ForkOutputs<Pub, SP, u64, u64> {
-    let x = public_input::<SP, u64>(name);
+    let x = public_input::<SP, u64>(name, 0);
     compute_fork_public([name, "left", "right"], &x, |x| {
         Ok(if *x > 0 { Either::Left(*x) } else { Either::Right(0) })
     })
@@ -131,8 +131,8 @@ fn merge_through_dependency() {
 
 #[test]
 fn merge_unrelated_is_rejected() {
-    let a = public_input::<SP, u64>("a");
-    let b = public_input::<SP, u64>("b");
+    let a = public_input::<SP, u64>("a", 0);
+    let b = public_input::<SP, u64>("b", 0);
     let error = merge(&a, &b).unwrap_err();
     assert!(alloc::format!("{error}").contains("not mutually exclusive"));
 }
@@ -184,7 +184,7 @@ fn fork_dependency_guards_both_outputs() {
     // A fork that depends on the left output of another fork: both its outputs are exclusive
     // with the other fork's right output.
     let (left, right) = fork_public("f");
-    let x = public_input::<SP, u64>("x");
+    let x = public_input::<SP, u64>("x", 0);
     let (gl, gr) = compute_fork_public(["g", "g-left", "g-right"], &x, |x| Ok(Either::<u64, u64>::Left(*x)))
         .when(&left)
         .unwrap()
@@ -198,8 +198,8 @@ fn traversal_order() {
     use super::{Edges, leaves_first, roots_first};
 
     // A diamond with a dependency: `d = f(b, c)` when `e`, `b = f(a)`, `c = f(a)`.
-    let node_a = public_input::<SP, u64>("a");
-    let node_e = public_input::<SP, u64>("e");
+    let node_a = public_input::<SP, u64>("a", 0);
+    let node_e = public_input::<SP, u64>("e", 0);
     let node_b = compute_scalar_public("b", &node_a, |a| Ok(*a));
     let node_c = compute_scalar_public("c", &node_a, |a| Ok(*a));
     let node_d = compute_scalar_public("d", (&node_b, &node_c), |(b, c)| Ok(b.wrapping_add(*c)))

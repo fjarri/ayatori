@@ -1,12 +1,13 @@
 use alloc::{
     collections::{BTreeMap, BTreeSet},
     format,
-    string::String,
+    vec::Vec,
 };
 
 use crate::{
-    entities::{AnyTag, MappingTag, OneOrBoth, RuntimeError, ScalarTag, Value},
+    entities::{AnyTag, MappingTag, RuntimeError, ScalarTag, Value},
     traits::PartyId,
+    typed_graph::Side,
 };
 
 #[derive(Debug)]
@@ -46,35 +47,34 @@ impl<Id: PartyId> Storage<Id> {
             .ok_or_else(|| RuntimeError::new(format!("Mapping {tag} not found in storage")))
     }
 
-    pub fn get_mapping_as_value(&self, tag: &MappingTag, indices: &BTreeSet<Id>) -> Result<Value, RuntimeError> {
+    /// Returns the entries of the mapping `tag` with the given IDs.
+    pub fn get_entries(&self, tag: &MappingTag, indices: &BTreeSet<Id>) -> Result<BTreeMap<Id, Value>, RuntimeError> {
         let dict = self.get_mapping(tag)?;
-        let filtered_dict = indices
+        indices
             .iter()
             .map(|id| {
                 dict.get(id)
                     .ok_or_else(|| RuntimeError::new(format!("{tag}[{id:?}] not found in storage")))
                     .map(|val| (id.clone(), val.clone()))
             })
-            .collect::<Result<BTreeMap<_, _>, _>>()?;
-        Ok(Value::new(filtered_dict))
+            .collect()
     }
 
-    pub fn get_one_or_both_as_value(&self, left: &ScalarTag, right: &ScalarTag) -> Result<Value, RuntimeError> {
-        let maybe_left = self.scalars.get(left).cloned();
-        let maybe_right = self.scalars.get(right).cloned();
-        let result = match (maybe_left, maybe_right) {
-            (None, None) => {
-                // If this error fires, it means that somehow the merge node is being executed
-                // without either of the paths leading to it having stored its results successfully.
-                return Err(RuntimeError::new(format!(
-                    "Expected either {left} or {right} to be in storage"
-                )));
-            }
-            (Some(left), None) => OneOrBoth::Left(left),
-            (None, Some(right)) => OneOrBoth::Right(right),
-            (Some(left), Some(right)) => OneOrBoth::Both { left, right },
-        };
-        Ok(Value::new(result))
+    /// Returns the value of whichever of the two (mutually exclusive) scalars is in storage.
+    pub fn get_either(&self, left: &ScalarTag, right: &ScalarTag) -> Result<(Side, Value), RuntimeError> {
+        match (self.scalars.get(left), self.scalars.get(right)) {
+            (Some(left), None) => Ok((Side::Left, left.clone())),
+            (None, Some(right)) => Ok((Side::Right, right.clone())),
+            // If this error fires, it means that somehow the merge node is being executed
+            // without either of the paths leading to it having stored its results successfully.
+            (None, None) => Err(RuntimeError::new(format!(
+                "Expected either {left} or {right} to be in storage"
+            ))),
+            // The arguments of a merge are checked to be mutually exclusive when it is created.
+            (Some(_), Some(_)) => Err(RuntimeError::new(format!(
+                "Expected only one of {left} or {right} to be in storage"
+            ))),
+        }
     }
 
     pub fn get_elem(&self, tag: &MappingTag, id: &Id) -> Result<Value, RuntimeError> {
@@ -95,22 +95,18 @@ impl<Id: PartyId> Storage<Id> {
         }
     }
 
-    pub fn get_scalar_args(&self, tags: BTreeMap<String, ScalarTag>) -> Result<BTreeMap<String, Value>, RuntimeError> {
-        tags.into_iter()
-            .map(|(name, tag)| self.get_scalar(&tag).map(|value| (name, value)))
-            .collect::<Result<BTreeMap<_, _>, RuntimeError>>()
+    /// Returns the values of the given scalars.
+    pub fn get_scalar_args(&self, tags: &[ScalarTag]) -> Result<Vec<Value>, RuntimeError> {
+        tags.iter().map(|tag| self.get_scalar(tag)).collect()
     }
 
-    pub fn get_scalar_or_mapping_args(
-        &self,
-        index: &Id,
-        tags: BTreeMap<String, AnyTag>,
-    ) -> Result<BTreeMap<String, Value>, RuntimeError> {
-        tags.into_iter()
-            .map(|(name, arg)| match arg {
-                AnyTag::Scalar(tag) => self.get_scalar(&tag).map(|value| (name.clone(), value)),
-                AnyTag::Mapping(tag) => self.get_elem(&tag, index).map(|value| (name.clone(), value)),
+    /// Returns the values of the given scalars and the entries `index` of the given mappings.
+    pub fn get_scalar_or_mapping_args(&self, index: &Id, tags: &[AnyTag]) -> Result<Vec<Value>, RuntimeError> {
+        tags.iter()
+            .map(|arg| match arg {
+                AnyTag::Scalar(tag) => self.get_scalar(tag),
+                AnyTag::Mapping(tag) => self.get_elem(tag, index),
             })
-            .collect::<Result<BTreeMap<_, _>, RuntimeError>>()
+            .collect()
     }
 }

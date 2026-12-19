@@ -3,7 +3,6 @@
 use alloc::{format, string::ToString, vec::Vec};
 
 use itertools::Itertools;
-use signature::rand_core::{SeedableRng, TryRng};
 use tokio::{sync::mpsc, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 
@@ -15,13 +14,12 @@ use super::{
 use crate::{
     entities::RuntimeError,
     traced_error::TraceableResult,
-    traits::{ExecutableProtocol, SessionParameters},
+    traits::{Protocol, SessionParameters},
 };
 
 /// Executes the session waiting for the messages from the `rx` channel
 /// and pushing outgoing messages into the `tx` channel.
 pub async fn run_session<SP, P, C>(
-    rng: &mut SP::Rng,
     tx: &mpsc::Sender<C::MessageOut>,
     rx: &mut mpsc::Receiver<SessionUpdate<SP>>,
     cancellation: CancellationToken,
@@ -31,7 +29,7 @@ where
     SP: SessionParameters,
     SP::Signer: Sync,
     SP::Rng: Send,
-    P: ExecutableProtocol<SP>,
+    P: Protocol<SP>,
     C: SessionRunnerConfiguration<SP>,
 {
     let mut cached_update = None;
@@ -42,7 +40,6 @@ where
             } else if let Some(task) = session.make_task().or_with_context(|| "Failed to make a task".into())? {
                 match task {
                     Task::Deterministic(task) => task.execute(),
-                    Task::Randomized(task) => task.execute(rng),
                     Task::Send(task) => {
                         let (update, iter) = C::send_task_into_messages_out(task)?;
                         for message_out in iter {
@@ -140,7 +137,6 @@ impl<SP: SessionParameters> TaskScope<SP> {
 // we wrap all the logic here so that we could clean all the tasks in one place (in the caller).
 async fn par_run_session_inner<SP, P, C>(
     tasks: &mut TaskScope<SP>,
-    rng: &mut SP::Rng,
     tx: &mpsc::Sender<C::MessageOut>,
     rx: &mut mpsc::Receiver<SessionUpdate<SP>>,
     cancellation: CancellationToken,
@@ -149,8 +145,8 @@ async fn par_run_session_inner<SP, P, C>(
 where
     SP: SessionParameters,
     SP::Signer: Send + Sync,
-    SP::Rng: SeedableRng + Send,
-    P: ExecutableProtocol<SP>,
+    SP::Rng: Send,
+    P: Protocol<SP>,
     C: SessionRunnerConfiguration<SP>,
 {
     loop {
@@ -158,13 +154,6 @@ where
             match task {
                 Task::Deterministic(task) => {
                     tasks.spawn_blocking(move || Ok(task.execute()));
-                }
-                Task::Randomized(task) => {
-                    let mut seed = <SP::Rng as SeedableRng>::Seed::default();
-                    rng.try_fill_bytes(seed.as_mut())
-                        .map_err(|err| RuntimeError::new(format!("Failed to fill buffer with random data: {err}")))?;
-                    let mut task_rng = SP::Rng::from_seed(seed);
-                    tasks.spawn_blocking(move || Ok(task.execute(&mut task_rng)));
                 }
                 Task::Send(task) => {
                     let (update, iter) = C::send_task_into_messages_out(task)?;
@@ -222,7 +211,6 @@ where
 /// to offset the parallelizing overhead.
 /// Use [`tokio::run_sessions_async`](`crate::dev::tokio::run_sessions_async`) to benchmark your specific protocol.
 pub async fn par_run_session<SP, P, C>(
-    rng: &mut SP::Rng,
     tx: &mpsc::Sender<C::MessageOut>,
     rx: &mut mpsc::Receiver<SessionUpdate<SP>>,
     cancellation: CancellationToken,
@@ -231,12 +219,12 @@ pub async fn par_run_session<SP, P, C>(
 where
     SP: SessionParameters,
     SP::Signer: Send + Sync,
-    SP::Rng: SeedableRng + Send,
-    P: ExecutableProtocol<SP>,
+    SP::Rng: Send,
+    P: Protocol<SP>,
     C: SessionRunnerConfiguration<SP>,
 {
     let mut tasks = TaskScope::new();
-    let result = par_run_session_inner::<SP, P, C>(&mut tasks, rng, tx, rx, cancellation, session).await;
+    let result = par_run_session_inner::<SP, P, C>(&mut tasks, tx, rx, cancellation, session).await;
     tasks.shutdown().await?;
     result
 }

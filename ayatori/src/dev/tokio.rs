@@ -12,7 +12,7 @@ use crate::{
     entities::{Message, MessageId, RuntimeError},
     execution::{Session, SessionReport, SessionRunnerConfiguration, SessionUpdate},
     traced_error::TraceableResult,
-    traits::{ExecutableProtocol, SessionParameters},
+    traits::{Protocol, SessionParameters},
 };
 
 async fn message_dispatcher<SP, C>(
@@ -75,7 +75,7 @@ where
 }
 
 /// A trait defined for `async fn`s that execute a single session.
-pub trait SessionRunner<'a, SP: SessionParameters, P: ExecutableProtocol<SP>, C: SessionRunnerConfiguration<SP>>:
+pub trait SessionRunner<'a, SP: SessionParameters, P: Protocol<SP>, C: SessionRunnerConfiguration<SP>>:
     'static + Send + Sync
 {
     /// The returned future.
@@ -84,7 +84,6 @@ pub trait SessionRunner<'a, SP: SessionParameters, P: ExecutableProtocol<SP>, C:
     /// Calls the function returning the future.
     fn call(
         &self,
-        rng: &'a mut SP::Rng,
         tx: &'a mpsc::Sender<C::MessageOut>,
         rx: &'a mut mpsc::Receiver<SessionUpdate<SP>>,
         cancellation: CancellationToken,
@@ -95,12 +94,11 @@ pub trait SessionRunner<'a, SP: SessionParameters, P: ExecutableProtocol<SP>, C:
 impl<'a, SP, P, F, Fut, C> SessionRunner<'a, SP, P, C> for F
 where
     SP: SessionParameters,
-    P: ExecutableProtocol<SP>,
+    P: Protocol<SP>,
     F: 'static
         + Send
         + Sync
         + Fn(
-            &'a mut SP::Rng,
             &'a mpsc::Sender<C::MessageOut>,
             &'a mut mpsc::Receiver<SessionUpdate<SP>>,
             CancellationToken,
@@ -112,17 +110,18 @@ where
     type Fut = Fut;
     fn call(
         &self,
-        rng: &'a mut SP::Rng,
         tx: &'a mpsc::Sender<C::MessageOut>,
         rx: &'a mut mpsc::Receiver<SessionUpdate<SP>>,
         cancellation: CancellationToken,
         session: Session<SP, P>,
     ) -> Self::Fut {
-        self(rng, tx, rx, cancellation, session)
+        self(tx, rx, cancellation, session)
     }
 }
 
 /// Executes the given sessions concurrently within a `tokio` runtime.
+///
+/// `rng` is used to shuffle the messages and to create message IDs.
 pub async fn run_sessions_async<SP, P, F, C>(
     rng: &mut SP::Rng,
     sessions: Vec<Session<SP, P>>,
@@ -132,7 +131,7 @@ where
     SP: SessionParameters,
     SP::Signer: Send + Sync,
     SP::Rng: Clone + Send,
-    P: ExecutableProtocol<SP>,
+    P: Protocol<SP>,
     F: for<'a> SessionRunner<'a, SP, P, C>,
     C: SessionRunnerConfiguration<SP>,
 {
@@ -145,7 +144,6 @@ where
     let session_runner = Arc::new(session_runner);
 
     for session in sessions {
-        let mut rng = rng.clone();
         let id = session.verifier().clone();
         let cancellation = cancellation.clone();
         let session_runner = session_runner.clone();
@@ -169,11 +167,7 @@ where
         });
         forwarding_handles.push(forwarding_task);
 
-        let node_task = async move {
-            session_runner
-                .call(&mut rng, &out_tx, &mut in_rx, cancellation, session)
-                .await
-        };
+        let node_task = async move { session_runner.call(&out_tx, &mut in_rx, cancellation, session).await };
         session_handles.insert(id, tokio::spawn(node_task));
     }
 

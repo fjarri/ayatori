@@ -3,14 +3,18 @@
 //! Nothing here knows about failure classes; those only exist at the type level, in the typed nodes.
 
 use alloc::{boxed::Box, collections::BTreeSet, format, string::String, sync::Arc, vec, vec::Vec};
-use core::fmt;
+use core::{
+    fmt,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 use derive_where::derive_where;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    entities::{Erasable, PartyGroup, RuntimeError, SerdeAdapter, SessionParameters},
+    entities::{Erasable, FullName, PartyGroup, RuntimeError, SerdeAdapter, SessionParameters, Value},
     erased::{MappingFunction, ScalarFunction},
+    values::{MakeCollected, MakeMerged},
 };
 
 /// A shared reference to a type-erased node.
@@ -21,8 +25,20 @@ use super::{
 #[derive_where(Debug, Clone)]
 pub struct NodeRef<SP: SessionParameters>(Arc<InnerNode<SP>>);
 
+/// The creation counter of the nodes (see [`InnerNode::seq`]).
+static NEXT_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+/// Returns the sequence number the next created node will get.
+pub(crate) fn next_seq() -> usize {
+    NEXT_SEQ.load(Ordering::Relaxed)
+}
+
 impl<SP: SessionParameters> NodeRef<SP> {
     pub(crate) fn new(name: impl Into<String>, kind: NodeKind<SP>) -> Self {
+        Self::new_with_prefix(Vec::new(), name, kind)
+    }
+
+    pub(crate) fn new_with_prefix(prefix: Vec<String>, name: impl Into<String>, kind: NodeKind<SP>) -> Self {
         let name = name.into();
         debug_assert!(
             kind.has_valid_args(),
@@ -30,6 +46,8 @@ impl<SP: SessionParameters> NodeRef<SP> {
         );
         let guard = kind.guard();
         Self(Arc::new(InnerNode {
+            seq: NEXT_SEQ.fetch_add(1, Ordering::Relaxed),
+            prefix,
             name,
             kind,
             dependencies: Vec::new(),
@@ -73,13 +91,26 @@ impl<SP: SessionParameters> NodeRef<SP> {
 
 #[derive_where(Debug)]
 pub(crate) struct InnerNode<SP: SessionParameters> {
-    /// The slot name (displayed form; will become a proper tag).
+    /// The creation order of the node: nodes created later have larger numbers.
+    ///
+    /// Used by [`with_prefix`](super::with_prefix) to tell the nodes created inside it from the ones created before.
+    pub(crate) seq: usize,
+    /// The prefixes added by [`with_prefix`](super::with_prefix), outermost first.
+    pub(crate) prefix: Vec<String>,
+    /// The name given when the node was created (for derived nodes, with a decoration such as `collected|`).
     pub(crate) name: String,
     pub(crate) kind: NodeKind<SP>,
     /// Scalar and `sent` nodes.
     pub(crate) dependencies: Vec<NodeRef<SP>>,
     /// The fork outputs that must be created for this node to be computed (see [`Guard`]).
     pub(crate) guard: Guard,
+}
+
+impl<SP: SessionParameters> InnerNode<SP> {
+    /// The name with the prefixes.
+    pub(crate) fn full_name(&self) -> FullName {
+        FullName::from_parts(&self.prefix, &self.name)
+    }
 }
 
 /// One of the two outputs of a fork.
@@ -130,6 +161,8 @@ pub(crate) enum Shape {
 /// A message label `L` along with the (de)serializer for the message's value.
 #[derive_where(Debug, Clone)]
 pub(crate) struct Label<SP: SessionParameters> {
+    /// The prefixes added by [`with_prefix`](super::with_prefix), outermost first.
+    pub(crate) prefix: Vec<String>,
     pub(crate) name: String,
     pub(crate) serde_adapter: SerdeAdapter<SP::WireFormat>,
 }
@@ -137,16 +170,38 @@ pub(crate) struct Label<SP: SessionParameters> {
 impl<SP: SessionParameters> Label<SP> {
     pub(crate) fn new<T: Erasable + Serialize + for<'de> Deserialize<'de>>(name: &str) -> Self {
         Self {
+            prefix: Vec::new(),
             name: name.into(),
             serde_adapter: SerdeAdapter::new::<T>(),
+        }
+    }
+
+    /// The label with the prefixes (as it appears in the message metadata).
+    pub(crate) fn full_name(&self) -> FullName {
+        FullName::from_parts(&self.prefix, &self.name)
+    }
+
+    fn with_prefix(&self, prefix: &str) -> Self {
+        Self {
+            prefix: prefixed(prefix, &self.prefix),
+            name: self.name.clone(),
+            serde_adapter: self.serde_adapter.clone(),
         }
     }
 }
 
 impl<SP: SessionParameters> fmt::Display for Label<SP> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.name)
+        write!(f, "{}", self.full_name())
     }
+}
+
+/// Adds `prefix` as the outermost one.
+pub(crate) fn prefixed(prefix: &str, existing: &[String]) -> Vec<String> {
+    let mut result = Vec::with_capacity(existing.len().saturating_add(1));
+    result.push(prefix.into());
+    result.extend(existing.iter().cloned());
+    result
 }
 
 /// The user-facing node kinds from the formalism.
@@ -154,8 +209,8 @@ impl<SP: SessionParameters> fmt::Display for Label<SP> {
 /// Their expansion into the internal nodes (described in `inner_workings.md`) is left to the graph processing.
 #[derive_where(Debug)]
 pub(crate) enum NodeKind<SP: SessionParameters> {
-    /// `public-data` leaf (`s`).
-    PublicInput,
+    /// `public-data` leaf (`s`), with its value known at build time.
+    PublicInput { value: Value },
     /// `secret-data` leaf (`s`).
     SecretInput,
     /// The session's RNG source (a `secret-data` leaf); its stored value is an `RngSource`.
@@ -181,12 +236,19 @@ pub(crate) enum NodeKind<SP: SessionParameters> {
     /// One of the outputs of a fork; only created if the fork's function returned this side.
     ForkOutput { fork: NodeRef<SP>, side: Side },
     /// `merge(s, s) -> s` or `merge(sent, sent) -> sent`.
-    Merge { left: NodeRef<SP>, right: NodeRef<SP> },
+    Merge {
+        left: NodeRef<SP>,
+        right: NodeRef<SP>,
+        /// Assembles the value from the value of the computed argument.
+        make: MakeMerged,
+    },
     /// `collect(m, Q) -> s`
     Collect {
         arg: NodeRef<SP>,
         /// Distinguishes the slots of several `collect` nodes with the same argument.
         disambiguator: Option<String>,
+        /// Assembles the value from the collected entries.
+        make: MakeCollected<SP>,
         group: Box<dyn PartyGroup<SP::Verifier>>,
     },
     /// `send-broadcast-message(L, s, P) -> sent`
@@ -228,7 +290,7 @@ pub(crate) enum NodeKind<SP: SessionParameters> {
 impl<SP: SessionParameters> NodeKind<SP> {
     pub(crate) fn shape(&self) -> Shape {
         match self {
-            Self::PublicInput
+            Self::PublicInput { .. }
             | Self::SecretInput
             | Self::Rng
             | Self::ComputeScalar { .. }
@@ -253,7 +315,7 @@ impl<SP: SessionParameters> NodeKind<SP> {
         let shape = |arg: &NodeRef<SP>| arg.node().kind.shape();
         let is_rng = |arg: &NodeRef<SP>| matches!(arg.node().kind, Self::Rng);
         match self {
-            Self::PublicInput
+            Self::PublicInput { .. }
             | Self::SecretInput
             | Self::Rng
             | Self::ReceiveBroadcast { .. }
@@ -264,7 +326,7 @@ impl<SP: SessionParameters> NodeKind<SP> {
                 args.iter().all(|arg| shape(arg) == Shape::Scalar)
             }
             Self::ForkOutput { fork, .. } => matches!(fork.node().kind, Self::Fork { .. }),
-            Self::Merge { left, right } => {
+            Self::Merge { left, right, .. } => {
                 shape(left) == shape(right)
                     && matches!(shape(left), Shape::Scalar | Shape::Sent)
                     && !is_rng(left)
@@ -289,7 +351,7 @@ impl<SP: SessionParameters> NodeKind<SP> {
                 guard.insert((fork.id(), *side));
                 guard
             }
-            Self::Merge { left, right } => left.node().guard.intersection(&right.node().guard).copied().collect(),
+            Self::Merge { left, right, .. } => left.node().guard.intersection(&right.node().guard).copied().collect(),
             _ => self
                 .args()
                 .into_iter()
@@ -298,10 +360,101 @@ impl<SP: SessionParameters> NodeKind<SP> {
         }
     }
 
+    /// A copy of this kind with the argument nodes replaced by `map` and the message labels prefixed with `prefix`.
+    pub(crate) fn rebuilt(&self, prefix: &str, map: &impl Fn(&NodeRef<SP>) -> NodeRef<SP>) -> Self {
+        match self {
+            Self::PublicInput { value } => Self::PublicInput { value: value.clone() },
+            Self::SecretInput => Self::SecretInput,
+            Self::Rng => Self::Rng,
+            Self::ComputeScalar { function, args } => Self::ComputeScalar {
+                function: function.clone(),
+                args: args.iter().map(map).collect(),
+            },
+            Self::ComputeMapping { function, args } => Self::ComputeMapping {
+                function: function.clone(),
+                args: args.iter().map(map).collect(),
+            },
+            Self::Fork { function, args } => Self::Fork {
+                function: function.clone(),
+                args: args.iter().map(map).collect(),
+            },
+            Self::ForkOutput { fork, side } => Self::ForkOutput {
+                fork: map(fork),
+                side: *side,
+            },
+            Self::Merge { left, right, make } => Self::Merge {
+                left: map(left),
+                right: map(right),
+                make: *make,
+            },
+            Self::Collect {
+                arg,
+                disambiguator,
+                make,
+                group,
+            } => Self::Collect {
+                arg: map(arg),
+                disambiguator: disambiguator.clone(),
+                make: *make,
+                group: group.clone_box(),
+            },
+            Self::SendBroadcast {
+                label,
+                arg,
+                destinations,
+            } => Self::SendBroadcast {
+                label: label.with_prefix(prefix),
+                arg: map(arg),
+                destinations: destinations.clone(),
+            },
+            Self::SendDirect {
+                label,
+                arg,
+                destinations,
+            } => Self::SendDirect {
+                label: label.with_prefix(prefix),
+                arg: map(arg),
+                destinations: destinations.clone(),
+            },
+            Self::ReceiveBroadcast { label } => Self::ReceiveBroadcast {
+                label: label.with_prefix(prefix),
+            },
+            Self::ReceiveDirect { label } => Self::ReceiveDirect {
+                label: label.with_prefix(prefix),
+            },
+            Self::ReceiveForwardable { label } => Self::ReceiveForwardable {
+                label: label.with_prefix(prefix),
+            },
+            Self::UnpackForwardable { arg } => Self::UnpackForwardable { arg: map(arg) },
+            Self::SendForwarded {
+                label,
+                arg,
+                senders,
+                destinations,
+            } => Self::SendForwarded {
+                label: label.with_prefix(prefix),
+                arg: map(arg),
+                senders: senders.clone(),
+                destinations: destinations.clone(),
+            },
+            Self::ReceiveForwarded {
+                label,
+                original_label,
+                senders,
+                forwarders,
+            } => Self::ReceiveForwarded {
+                label: label.with_prefix(prefix),
+                original_label: original_label.clone(),
+                senders: senders.clone(),
+                forwarders: forwarders.clone_box(),
+            },
+        }
+    }
+
     /// The nodes whose values are used to compute this one (not including dependencies).
     pub(crate) fn args(&self) -> Vec<&NodeRef<SP>> {
         match self {
-            Self::PublicInput
+            Self::PublicInput { .. }
             | Self::SecretInput
             | Self::Rng
             | Self::ReceiveBroadcast { .. }
@@ -312,7 +465,7 @@ impl<SP: SessionParameters> NodeKind<SP> {
                 args.iter().collect()
             }
             Self::ForkOutput { fork, .. } => vec![fork],
-            Self::Merge { left, right } => vec![left, right],
+            Self::Merge { left, right, .. } => vec![left, right],
             Self::Collect { arg, .. }
             | Self::SendBroadcast { arg, .. }
             | Self::SendDirect { arg, .. }

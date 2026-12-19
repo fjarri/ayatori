@@ -9,7 +9,7 @@
 //!
 //! This module only depends on [`entities`](super::entities): it knows nothing about nodes.
 
-use alloc::{string::String, sync::Arc};
+use alloc::{format, string::String, sync::Arc};
 use core::{
     fmt::{self, Debug},
     marker::PhantomData,
@@ -17,10 +17,14 @@ use core::{
 };
 
 use derive_where::derive_where;
+use signature::{
+    digest::{FixedOutput, OutputSizeUser, Update},
+    rand_core::{SeedableRng, TryRng},
+};
 
 use super::entities::{
     Either, Erasable, MaybeAttributableError, NonAdversarialError, RuntimeError, SenderError, SessionParameters,
-    ThirdPartyError, UnattributableFailure, Value,
+    ThirdPartyError, UnattributableFailure, Value, WireFormat,
 };
 
 /// Sealed supertraits of the extraction traits (see `super::sealed` for the rationale).
@@ -278,20 +282,62 @@ impl_extract_args!(A1, A2, A3, A4, A5, A6, A7, A8);
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// The stored value of an [`Rng`](super::Rng) node: derives independent RNGs for individual function calls.
+#[derive_where(Clone)]
 pub(crate) struct RngSource<SP: SessionParameters> {
-    // TODO: a master seed, created from the RNG passed to the session.
+    seed: [u8; 32],
     phantom: PhantomData<fn() -> SP>,
 }
 
 impl<SP: SessionParameters> RngSource<SP> {
+    /// Creates a new source with a master seed taken from `rng`.
+    pub(crate) fn new(rng: &mut SP::Rng) -> Result<Self, RuntimeError> {
+        let mut seed = [0u8; 32];
+        rng.try_fill_bytes(&mut seed)
+            .map_err(|err| RuntimeError::new(format!("Failed to invoke the RNG: {err}")))?;
+        Ok(Self {
+            seed,
+            phantom: PhantomData,
+        })
+    }
+
     /// Derives an RNG for the call described by `context`.
     ///
-    /// The derivation should be deterministic (from the master seed and the call's slot name and entry ID),
-    /// so that the results do not depend on the order in which the calls are executed.
-    // TODO: needs something like `SP::Rng: SeedableRng`, and a hash/KDF to derive child seeds.
-    pub(crate) fn derive(&self, _context: &CallContext<SP>) -> Result<SP::Rng, RuntimeError> {
-        todo!()
+    /// The derivation is deterministic (a hash of the master seed, the call's slot name and entry ID),
+    /// so the results do not depend on the order in which the calls are executed.
+    pub(crate) fn derive(&self, context: &CallContext<SP>) -> Result<SP::Rng, RuntimeError> {
+        let entry = context.entry.as_ref().map(SP::WireFormat::serialize).transpose()?;
+
+        let mut seed = <SP::Rng as SeedableRng>::Seed::default();
+        let output_size = <SP::Digest as OutputSizeUser>::output_size().max(1);
+        for (counter, chunk) in seed.as_mut().chunks_mut(output_size).enumerate() {
+            let mut digest = SP::Digest::default();
+            update_with_length(&mut digest, b"ayatori-rng-v1");
+            update_with_length(&mut digest, &self.seed);
+            update_with_length(&mut digest, context.slot.as_bytes());
+            match &entry {
+                None => digest.update(&[0]),
+                Some(entry) => {
+                    digest.update(&[1]);
+                    update_with_length(&mut digest, entry);
+                }
+            }
+            let counter = u64::try_from(counter).map_err(|_| RuntimeError::new("RNG seed is too long"))?;
+            digest.update(&counter.to_be_bytes());
+            let output = digest.finalize_fixed();
+            for (dst, src) in chunk.iter_mut().zip(output.iter()) {
+                *dst = *src;
+            }
+        }
+
+        Ok(SP::Rng::from_seed(seed))
     }
+}
+
+fn update_with_length(digest: &mut impl Update, data: &[u8]) {
+    // `usize` is at most 64 bits on all supported platforms.
+    let length = u64::try_from(data.len()).unwrap_or(u64::MAX);
+    digest.update(&length.to_be_bytes());
+    digest.update(data);
 }
 
 impl<SP: SessionParameters> Debug for RngSource<SP> {

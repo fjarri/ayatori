@@ -199,7 +199,7 @@ pub struct Forwardable<SP: SessionParameters, T> {
     /// The `unpack-forwardable` node, created along with this one,
     /// so that unpacking several times gives the same node (and the same slot).
     pub(crate) unpacked: NodeRef<SP>,
-    phantom: PhantomData<fn() -> T>,
+    pub(crate) phantom: PhantomData<fn() -> T>,
 }
 
 impl<SP: SessionParameters, T> Forwardable<SP, T> {

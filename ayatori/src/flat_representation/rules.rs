@@ -20,7 +20,7 @@ use crate::{
         MergedScalarTag, PartyGroup, ReceivedTag, RemoteSignedTag, ScalarTag, SentBCTag, SentDMTag, SerdeAdapter,
     },
     traits::SessionParameters,
-    typed_graph::{MappingFunction, ScalarFunction, Side},
+    typed_graph::{MakeCollected, MakeMerged, MappingFunction, ScalarFunction, Side},
 };
 
 /// What to do when an `mf-a` function (including `deserialize-and-check`) fails for some entry.
@@ -61,10 +61,27 @@ pub(super) enum ScalarRuleKind<SP: SessionParameters> {
         store_in: MergedScalarTag,
         left: ScalarTag,
         right: ScalarTag,
+        make: MakeMerged,
     },
 }
 
 impl<SP: SessionParameters> ScalarRule<SP> {
+    /// If this rule computes `tag`, replaces its function with `map(function)` and returns `true`.
+    #[cfg(feature = "dev")]
+    pub fn replace_function(
+        &mut self,
+        tag: &ComputedScalarTag,
+        map: &mut dyn FnMut(ScalarFunction<SP>) -> ScalarFunction<SP>,
+    ) -> bool {
+        match &mut self.kind {
+            ScalarRuleKind::Compute { store_in, function, .. } if store_in == tag => {
+                *function = map(function.clone());
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn new_compute(
         store_in: ComputedScalarTag,
         function: ScalarFunction<SP>,
@@ -117,12 +134,18 @@ impl<SP: SessionParameters> ScalarRule<SP> {
         store_in: MergedScalarTag,
         left: ScalarTag,
         right: ScalarTag,
+        make: MakeMerged,
         dependencies: Vec<ScalarTag>,
     ) -> Self {
         Self {
             dependencies_condition: ScalarConditionWithState::new(ScalarCondition::all_of(dependencies)),
             scalar_condition: ScalarConditionWithState::new(ScalarCondition::either(left.clone(), right.clone())),
-            kind: ScalarRuleKind::Merge { store_in, left, right },
+            kind: ScalarRuleKind::Merge {
+                store_in,
+                left,
+                right,
+                make,
+            },
         }
     }
 
@@ -160,9 +183,17 @@ impl<SP: SessionParameters> ScalarRule<SP> {
                 message_name,
                 serde_adapter,
             }),
-            ScalarRuleKind::Merge { store_in, left, right } => {
-                Action::MergeScalar(MergeScalarsAction { store_in, left, right })
-            }
+            ScalarRuleKind::Merge {
+                store_in,
+                left,
+                right,
+                make,
+            } => Action::MergeScalar(MergeScalarsAction {
+                store_in,
+                left,
+                right,
+                make,
+            }),
         }
     }
 }
@@ -173,6 +204,7 @@ pub(super) struct CollectRule<SP: SessionParameters> {
     quorum_condition: QuorumConditionWithState<SP::Verifier>,
     store_in: ScalarTag,
     values: MappingTag,
+    make: MakeCollected<SP>,
 }
 
 impl<SP: SessionParameters> CollectRule<SP> {
@@ -181,6 +213,7 @@ impl<SP: SessionParameters> CollectRule<SP> {
         store_in: ScalarTag,
         values: MappingTag,
         group: Box<dyn PartyGroup<SP::Verifier>>,
+        make: MakeCollected<SP>,
         dependencies: Vec<ScalarTag>,
     ) -> Self {
         Self {
@@ -188,6 +221,7 @@ impl<SP: SessionParameters> CollectRule<SP> {
             quorum_condition: QuorumConditionWithState::new(QuorumCondition::new(values.clone(), group)),
             store_in,
             values,
+            make,
         }
     }
 
@@ -220,6 +254,7 @@ impl<SP: SessionParameters> CollectRule<SP> {
             store_in: self.store_in,
             values: self.values,
             sources: self.quorum_condition.available_ids(),
+            make: self.make,
         })
     }
 }
@@ -269,6 +304,22 @@ fn split_args(args: &[AnyTag]) -> (Vec<ScalarTag>, Vec<MappingTag>) {
 }
 
 impl<SP: SessionParameters> MappingRule<SP> {
+    /// If this rule computes `tag`, replaces its function with `map(function)` and returns `true`.
+    #[cfg(feature = "dev")]
+    pub fn replace_function(
+        &mut self,
+        tag: &ComputedMappingTag,
+        map: &mut dyn FnMut(MappingFunction<SP>) -> MappingFunction<SP>,
+    ) -> bool {
+        match &mut self.kind {
+            MappingRuleKind::Compute { store_in, function, .. } if store_in == tag => {
+                *function = map(function.clone());
+                true
+            }
+            _ => false,
+        }
+    }
+
     fn new(
         kind: MappingRuleKind<SP>,
         scalars: Vec<ScalarTag>,
@@ -510,7 +561,9 @@ impl<SP: SessionParameters> Display for ScalarRule<SP> {
             ScalarRuleKind::SerializeAndSign { store_in, data, .. } => {
                 writeln!(f, "  {store_in} = serialize-and-sign({data})")
             }
-            ScalarRuleKind::Merge { store_in, left, right } => writeln!(f, "  {store_in} = {left} | {right}"),
+            ScalarRuleKind::Merge {
+                store_in, left, right, ..
+            } => writeln!(f, "  {store_in} = {left} | {right}"),
         }
     }
 }
