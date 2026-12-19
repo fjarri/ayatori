@@ -24,7 +24,7 @@ use crate::{
     typed_graph::{
         Either, NodeRef, Scalar, broadcast_message, collect, collect_into, compute_fork_public,
         compute_mapping_attributable, compute_mapping_provable, compute_mapping_public, compute_scalar_opaque,
-        compute_scalar_public, direct_message, forwarded_message, merge, public_input, secret_input, secret_rng,
+        compute_scalar_public, direct_message, merge, public_input, secret_input, secret_rng,
     },
 };
 
@@ -64,6 +64,10 @@ fn describe(action: &Action<SP>) -> String {
         Action::SendDM(action) => format!("send {}[{:?}]", action.store_in, action.destination),
         Action::Collect(action) => format!("collect {}", action.store_in),
         Action::MergeScalar(action) => format!("merge {}", action.store_in),
+        Action::CheckForwarded(action) => format!("check {}[{:?}]", action.store_in, action.index),
+        Action::TransposeForwarded(action) => format!("transpose {}[{:?}]", action.store_in, action.index),
+        Action::DeserializeForwarded(action) => format!("deserialize {}[{:?}]", action.store_in, action.index),
+        Action::FirstOf(action) => format!("first-of {}", action.store_in),
     }
 }
 
@@ -447,20 +451,6 @@ fn unsatisfiable_node() {
     .outputs();
     let y = compute_scalar_public("y", (&left, &right), |(l, r)| Ok(l + r));
     assert!(ruleset_error(&erased(&y)).contains("Node `y` can never be computed"));
-}
-
-#[test]
-fn forwarding_is_not_supported_yet() {
-    let (_out, x_in) = direct_message::<SP, u64>("x");
-    let fwd = x_in.receive_forwardable();
-    let group = ThresholdGroup::new(&ids(&[1]));
-    let c = collect(&fwd.unpack(), &group);
-    assert!(ruleset_error(&erased(&c)).contains("forwarding is not supported"));
-
-    let (_out, f_in) = forwarded_message::<SP, u64>("f");
-    let m = f_in.receive("x", &ids(&[1]), &group);
-    let c = collect(&m, &group);
-    assert!(ruleset_error(&erased(&c)).contains("forwarding is not supported"));
 }
 
 #[test]

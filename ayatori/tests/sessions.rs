@@ -15,11 +15,11 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use ayatori::{
     dev::{BinaryFormat, Replacement, TestSessionParams, TestSigner, TestVerifier, run_sessions_sync},
     protocol_author_api::{
-        Att, BuildContext, Either, EvidenceVerdict, MergedValue, Node, Opq, Protocol, RuntimeError, Scalar,
+        Att, BuildContext, Collection, Either, EvidenceVerdict, MergedValue, Node, Opq, Protocol, RuntimeError, Scalar,
         SecretInputs, SenderError, ThirdPartyError, Unatt, UnattributableFailure, broadcast_message, collect,
-        compute_fork_public, compute_mapping_opaque, compute_mapping_provable, compute_scalar_attributable,
-        compute_scalar_opaque, compute_scalar_public, compute_scalar_unattributable, direct_message, merge,
-        public_input, secret_input, secret_rng, with_prefix,
+        collect_into, compute_fork_public, compute_mapping_opaque, compute_mapping_provable,
+        compute_scalar_attributable, compute_scalar_opaque, compute_scalar_public, compute_scalar_unattributable,
+        direct_message, first_of, forwarded_message, merge, public_input, secret_input, secret_rng, with_prefix,
     },
     protocol_user_api::{Session, SessionId, SessionOutcome, SessionReport, ThresholdGroup},
     signature::rand_core::{Rng, SeedableRng},
@@ -52,8 +52,8 @@ impl Shared {
 }
 
 /// Runs a session for each party, with the private data given for each.
-fn run<P: Protocol<SP, SharedData = Shared>>(
-    shared: &Shared,
+fn run<P: Protocol<SP>>(
+    shared: &P::SharedData,
     private: impl Fn(u8) -> P::PrivateData,
     replacements: &BTreeMap<u8, Vec<Replacement<SP>>>,
 ) -> BTreeMap<TestVerifier, SessionReport<SP, P>> {
@@ -526,5 +526,185 @@ mod tokio_runners {
     #[tokio::test]
     async fn par_run() {
         async_run::<_, DirectMessagesOnly>(par_run_session::<SP, Sum, DirectMessagesOnly>).await;
+    }
+}
+
+#[derive(Debug, Clone)]
+struct EchoShared {
+    all: BTreeSet<TestVerifier>,
+    /// This party forwards the messages from a wrong channel.
+    cheating_forwarder: Option<TestVerifier>,
+}
+
+impl EchoShared {
+    fn new(cheating_forwarder: Option<u8>) -> Self {
+        Self {
+            all: ids(&[1, 2, 3]),
+            cheating_forwarder: cheating_forwarder.map(TestVerifier::new),
+        }
+    }
+}
+
+/// Everyone sends their secret value to everyone directly (through two channels, `x` and `y`),
+/// and forwards the received values of `x` to everyone. The values are checked to be consistent
+/// (the same value sent to everyone).
+///
+/// The result is the sum of the consistent values, the sum of the values received through `y`,
+/// and the smallest number of forwarders in a collection with a lower quorum.
+#[derive(Debug)]
+struct Echo;
+
+impl Protocol<SP> for Echo {
+    type Class = Opq;
+    type SharedData = EchoShared;
+    type PrivateData = u64;
+    type Output = (u64, u64, usize);
+
+    fn all_participants(shared_data: &EchoShared) -> BTreeSet<TestVerifier> {
+        shared_data.all.clone()
+    }
+
+    fn make_secret_inputs(private_data: &u64) -> SecretInputs {
+        SecretInputs::new().input("x", *private_data)
+    }
+
+    fn build(
+        context: &BuildContext<SP>,
+        shared_data: &EchoShared,
+    ) -> Result<Node<Opq, Scalar<SP, (u64, u64, usize)>>, RuntimeError> {
+        let all = &shared_data.all;
+        let my_id = *context.my_id();
+        let group = ThresholdGroup::new(all);
+
+        let x = secret_input::<SP, u64>("x");
+        // A separate node so that it can be replaced in tests.
+        let to_send = compute_mapping_opaque("to_send", &x, |_id, x| Ok(*x));
+
+        let (x_out, x_in) = direct_message::<SP, u64>("x");
+        let (y_out, y_in) = direct_message::<SP, u64>("y");
+        let x_sent = x_out.send(&to_send, all);
+        let y_sent = y_out.send(&to_send, all);
+        let x_fwd = x_in.receive_forwardable();
+        let y_fwd = y_in.receive_forwardable();
+
+        let (echo_out, echo_in) = forwarded_message::<SP, u64>("echo");
+        let echo_sent = if shared_data.cheating_forwarder == Some(my_id) {
+            echo_out.send(&y_fwd, all, all)
+        } else {
+            echo_out.send(&x_fwd, all, all)
+        };
+
+        let echoes = echo_in.receive("x", all);
+        let full = echoes.collect(&group);
+        let partial = echoes.collect_into("partial", &ThresholdGroup::new_threshold(all, 2));
+
+        let consistent = compute_mapping_provable("consistent", &full, move |id, values: &Collection<SP, u64>| {
+            let mut iter = values.values();
+            let first = *iter
+                .next()
+                .ok_or_else(|| RuntimeError::new("The collection cannot be empty"))?;
+            // TODO (#9): a party does not blame itself.
+            if *id == my_id || iter.all(|value| *value == first) {
+                Ok(first)
+            } else {
+                Err(SenderError::new("inconsistent values").into())
+            }
+        });
+        let partial_sizes = compute_mapping_provable("partial_size", &partial, |_id, values: &Collection<SP, u64>| {
+            Ok(values.len())
+        });
+
+        let consistent = collect(&consistent, &group);
+        let partial_sizes = collect_into("partial_sizes", &partial_sizes, &group);
+        let ys = collect(&y_fwd.unpack(), &group);
+        let either_sent = first_of(&x_sent, &y_sent);
+
+        compute_scalar_opaque(
+            "result",
+            (&consistent, &ys, &partial_sizes),
+            |(consistent, ys, partial_sizes)| {
+                Ok((
+                    consistent.values().sum::<u64>(),
+                    ys.values().sum::<u64>(),
+                    partial_sizes.values().copied().min().unwrap_or(0),
+                ))
+            },
+        )
+        .when(&either_sent)?
+        .when(&x_sent)?
+        .when(&y_sent)?
+        .when(&echo_sent)
+    }
+}
+
+#[test]
+fn forwarding_succeeds() {
+    let shared = EchoShared::new(None);
+    let reports = run::<Echo>(&shared, |id| u64::from(id) * 10, &BTreeMap::new());
+    for (id, report) in &reports {
+        let (consistent, ys, partial) = *report
+            .success_ref()
+            .unwrap_or_else(|| panic!("{id:?}: {}", report.outcome));
+        assert_eq!(consistent, 60);
+        assert_eq!(ys, 60);
+        assert!(partial >= 2);
+        assert!(report.provable_errors.is_empty());
+    }
+}
+
+#[test]
+fn forwarding_inconsistent_sender() {
+    let shared = EchoShared::new(None);
+    // Party 3 sends different values to different parties.
+    let replacement =
+        Replacement::compute_mapping(&["to_send"], |id: &TestVerifier, x: &u64| Ok(x + u64::from(id.id()))).unwrap();
+    let replacements = BTreeMap::from([(3, vec![replacement])]);
+    let reports = run::<Echo>(&shared, |id| u64::from(id) * 10, &replacements);
+
+    for id in [1, 2] {
+        let report = &reports[&TestVerifier::new(id)];
+        assert!(
+            matches!(report.outcome, SessionOutcome::Unfinishable(_)),
+            "{}",
+            report.outcome
+        );
+        assert_eq!(
+            report.provable_errors.keys().copied().collect::<Vec<_>>(),
+            [TestVerifier::new(3)]
+        );
+        // The evidence consists of the values party 3 sent to the other parties, forwarded by them.
+        let evidence = &report.provable_errors[&TestVerifier::new(3)];
+        assert!(evidence.description().contains("inconsistent values"));
+        let verdict = evidence.verify(&shared).unwrap();
+        assert!(matches!(verdict, EvidenceVerdict::Valid), "{verdict}");
+    }
+}
+
+#[test]
+fn forwarding_cheating_forwarder() {
+    // Party 2 forwards the values from a wrong channel.
+    let shared = EchoShared::new(Some(2));
+    let reports = run::<Echo>(&shared, |id| u64::from(id) * 10, &BTreeMap::new());
+
+    for id in [1, 3] {
+        let report = &reports[&TestVerifier::new(id)];
+        assert!(
+            matches!(report.outcome, SessionOutcome::Unfinishable(_)),
+            "{}",
+            report.outcome
+        );
+        assert_eq!(
+            report.provable_errors.keys().copied().collect::<Vec<_>>(),
+            [TestVerifier::new(2)]
+        );
+        let evidence = &report.provable_errors[&TestVerifier::new(2)];
+        assert!(
+            evidence.description().contains("Expected a value `x`"),
+            "{}",
+            evidence.description()
+        );
+        // The evidence is verified against the graph of the party that reported it.
+        let verdict = evidence.verify(&shared).unwrap();
+        assert!(matches!(verdict, EvidenceVerdict::Valid), "{verdict}");
     }
 }

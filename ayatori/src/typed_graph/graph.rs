@@ -278,13 +278,29 @@ pub(crate) enum NodeKind<SP: SessionParameters> {
         senders: BTreeSet<SP::Verifier>,
         destinations: BTreeSet<SP::Verifier>,
     },
-    /// `receive-forwarded(L_forwarded, L_original, P_senders, Q_forwarders) -> m`
+    /// The part of `receive-forwarded(L_forwarded, L_original, P_senders, Q_forwarders) -> m`
+    /// shared by all the collections of the same forwarded messages: receiving the messages labeled `L_forwarded`
+    /// and checking their authenticity. The entry `b` is what `b` forwarded to us (blame for a failure is on `b`).
+    ///
+    /// Not visible to the user: only used as the argument of [`NodeKind::CollectForwarded`].
     ReceiveForwarded {
         label: Label<SP>,
-        original_label: String,
+        /// The label of the original messages, with the (de)serializer for their values.
+        original_label: Label<SP>,
         senders: BTreeSet<SP::Verifier>,
-        forwarders: Box<dyn PartyGroup<SP::Verifier>>,
     },
+    /// The rest of `receive-forwarded(L_forwarded, L_original, P_senders, Q_forwarders) -> m`:
+    /// collecting the forwarded messages from a quorum of forwarders and rearranging them by the original sender.
+    CollectForwarded {
+        arg: NodeRef<SP>,
+        /// Distinguishes the slots of several collections of the same forwarded messages.
+        disambiguator: Option<String>,
+        forwarders: Box<dyn PartyGroup<SP::Verifier>>,
+        /// Assembles the value of an entry from the deserialized values (keyed by the forwarder).
+        make: MakeCollected<SP>,
+    },
+    /// `first-of(d, d) -> sent`: available as soon as either of the two dependencies is.
+    FirstOf { left: NodeRef<SP>, right: NodeRef<SP> },
 }
 
 impl<SP: SessionParameters> NodeKind<SP> {
@@ -302,9 +318,13 @@ impl<SP: SessionParameters> NodeKind<SP> {
             | Self::ReceiveBroadcast { .. }
             | Self::ReceiveDirect { .. }
             | Self::UnpackForwardable { .. }
-            | Self::ReceiveForwarded { .. } => Shape::Mapping,
+            | Self::ReceiveForwarded { .. }
+            | Self::CollectForwarded { .. } => Shape::Mapping,
             Self::ReceiveForwardable { .. } => Shape::Forwardable,
-            Self::SendBroadcast { .. } | Self::SendDirect { .. } | Self::SendForwarded { .. } => Shape::Sent,
+            Self::SendBroadcast { .. }
+            | Self::SendDirect { .. }
+            | Self::SendForwarded { .. }
+            | Self::FirstOf { .. } => Shape::Sent,
         }
     }
 
@@ -340,6 +360,12 @@ impl<SP: SessionParameters> NodeKind<SP> {
             Self::Collect { arg, .. } | Self::SendDirect { arg, .. } => shape(arg) == Shape::Mapping,
             Self::SendBroadcast { arg, .. } => shape(arg) == Shape::Scalar && !is_rng(arg),
             Self::UnpackForwardable { arg } | Self::SendForwarded { arg, .. } => shape(arg) == Shape::Forwardable,
+            Self::CollectForwarded { arg, .. } => matches!(arg.node().kind, Self::ReceiveForwarded { .. }),
+            Self::FirstOf { left, right } => [left, right].iter().all(|arg| {
+                matches!(shape(arg), Shape::Scalar | Shape::Sent)
+                    && !is_rng(arg)
+                    && !matches!(arg.node().kind, Self::Fork { .. })
+            }),
         }
     }
 
@@ -351,7 +377,9 @@ impl<SP: SessionParameters> NodeKind<SP> {
                 guard.insert((fork.id(), *side));
                 guard
             }
-            Self::Merge { left, right, .. } => left.node().guard.intersection(&right.node().guard).copied().collect(),
+            Self::Merge { left, right, .. } | Self::FirstOf { left, right } => {
+                left.node().guard.intersection(&right.node().guard).copied().collect()
+            }
             _ => self
                 .args()
                 .into_iter()
@@ -441,12 +469,25 @@ impl<SP: SessionParameters> NodeKind<SP> {
                 label,
                 original_label,
                 senders,
-                forwarders,
             } => Self::ReceiveForwarded {
                 label: label.with_prefix(prefix),
-                original_label: original_label.clone(),
+                original_label: original_label.with_prefix(prefix),
                 senders: senders.clone(),
+            },
+            Self::CollectForwarded {
+                arg,
+                disambiguator,
+                forwarders,
+                make,
+            } => Self::CollectForwarded {
+                arg: map(arg),
+                disambiguator: disambiguator.clone(),
                 forwarders: forwarders.clone_box(),
+                make: *make,
+            },
+            Self::FirstOf { left, right } => Self::FirstOf {
+                left: map(left),
+                right: map(right),
             },
         }
     }
@@ -465,8 +506,9 @@ impl<SP: SessionParameters> NodeKind<SP> {
                 args.iter().collect()
             }
             Self::ForkOutput { fork, .. } => vec![fork],
-            Self::Merge { left, right, .. } => vec![left, right],
+            Self::Merge { left, right, .. } | Self::FirstOf { left, right } => vec![left, right],
             Self::Collect { arg, .. }
+            | Self::CollectForwarded { arg, .. }
             | Self::SendBroadcast { arg, .. }
             | Self::SendDirect { arg, .. }
             | Self::UnpackForwardable { arg }

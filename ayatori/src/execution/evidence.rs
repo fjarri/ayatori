@@ -9,12 +9,12 @@ use core::marker::PhantomData;
 use super::{
     session::build_graph,
     storage::Storage,
-    task::{SessionUpdateEnum, Task, TaskContext},
+    task::{ForwardedBundle, SessionUpdateEnum, Task, TaskContext, check_forwarded_value},
 };
 use crate::{
     entities::{
         AnyTag, EvidenceVerdict, MappingTag, MessageId, RemoteSignedTag, RuntimeError, SenderError, SessionId,
-        SignedValue, Value, VerificationError, VerifiedValue,
+        SignedValue, TransposedForwardTag, Value, VerificationError, VerifiedValue,
     },
     flat_representation::{Ruleset, find_node},
     traced_error::{Traceable, TraceableResult},
@@ -168,6 +168,15 @@ impl<SP: SessionParameters> ConflictingMessagesEvidence<SP> {
     }
 }
 
+/// The values the guilty party sent to other parties, which were forwarded to the party reporting the failure.
+#[derive_where::derive_where(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct ForwardedEvidence<SP: SessionParameters> {
+    /// The slot holding the forwarded values in the verification graph.
+    pub(crate) tag: TransposedForwardTag,
+    /// The values signed by the guilty party, keyed by the forwarder (the party they were addressed to).
+    pub(crate) values: ForwardedBundle<SP>,
+}
+
 /// A failure of a provable `mf-a` function or of a deserialization, blamed on the party whose entry was computed.
 ///
 /// Verified by re-running the failed computation from the guilty party's signed messages
@@ -177,6 +186,7 @@ pub(crate) struct SenderErrorEvidence<SP: SessionParameters, P: Protocol<SP>> {
     reported_by: SP::Verifier,
     failed_at: MappingTag,
     signed_values: Vec<SignedValue<SP>>,
+    forwarded: Vec<ForwardedEvidence<SP>>,
     error: SenderError,
     phantom: PhantomData<fn() -> P>,
 }
@@ -186,12 +196,14 @@ impl<SP: SessionParameters, P: Protocol<SP>> SenderErrorEvidence<SP, P> {
         reported_by: &SP::Verifier,
         failed_at: &MappingTag,
         signed_values: Vec<SignedValue<SP>>,
+        forwarded: Vec<ForwardedEvidence<SP>>,
         error: SenderError,
     ) -> Self {
         Self {
             reported_by: reported_by.clone(),
             failed_at: failed_at.clone(),
             signed_values,
+            forwarded,
             error,
             phantom: PhantomData,
         }
@@ -233,7 +245,7 @@ impl<SP: SessionParameters, P: Protocol<SP>> SenderErrorEvidence<SP, P> {
             ruleset,
             storage: Storage::new(),
         };
-        verifier.run(&self.signed_values)
+        verifier.run(&self.signed_values, &self.forwarded)
     }
 }
 
@@ -318,7 +330,57 @@ impl<SP: SessionParameters> EvidenceVerifier<'_, SP> {
         Ok(None)
     }
 
-    fn run(mut self, signed_values: &[SignedValue<SP>]) -> Result<EvidenceVerdict, RuntimeError> {
+    /// Checks the forwarded values sent by the guilty party and adds them to the storage.
+    fn add_forwarded(&mut self, forwarded: &[ForwardedEvidence<SP>]) -> Result<Option<EvidenceVerdict>, RuntimeError> {
+        let mut tags = BTreeSet::new();
+        for item in forwarded {
+            if !tags.insert(item.tag.clone()) {
+                return Ok(Some(EvidenceVerdict::invalid(format!(
+                    "Several sets of forwarded values for `{}`",
+                    item.tag
+                ))));
+            }
+            let Some(leaf) = self.ruleset.forwarded_leaves().get(&item.tag) else {
+                return Ok(Some(EvidenceVerdict::invalid(format!(
+                    "Forwarded values `{}` are not used in the computation",
+                    item.tag
+                ))));
+            };
+            let forwarders = item.values.keys().cloned().collect::<BTreeSet<_>>();
+            if !forwarders.is_subset(leaf.forwarders.ids()) || !leaf.forwarders.has_quorum(&forwarders) {
+                return Ok(Some(EvidenceVerdict::invalid(format!(
+                    "Forwarded values `{}` do not come from a quorum of forwarders",
+                    item.tag
+                ))));
+            }
+            for (forwarder, value) in &item.values {
+                if let Err(error) = check_forwarded_value(
+                    value,
+                    self.guilty_party,
+                    forwarder,
+                    &leaf.original_label,
+                    self.session_id,
+                ) {
+                    return Ok(Some(EvidenceVerdict::invalid(format!(
+                        "Invalid forwarded value in `{}`: {error}",
+                        item.tag
+                    ))));
+                }
+            }
+            self.add_element(
+                &item.tag.clone().into(),
+                self.guilty_party,
+                Value::new(item.values.clone()),
+            )?;
+        }
+        Ok(None)
+    }
+
+    fn run(
+        mut self,
+        signed_values: &[SignedValue<SP>],
+        forwarded: &[ForwardedEvidence<SP>],
+    ) -> Result<EvidenceVerdict, RuntimeError> {
         if !self.ruleset.secret_inputs().is_empty() || self.ruleset.rng_slot().is_some() {
             // Cannot happen for a correctly typed graph: provable nodes cannot depend on secret data.
             return Ok(EvidenceVerdict::invalid(format!(
@@ -332,6 +394,10 @@ impl<SP: SessionParameters> EvidenceVerifier<'_, SP> {
         }
 
         if let Some(verdict) = self.add_messages(signed_values)? {
+            return Ok(verdict);
+        }
+
+        if let Some(verdict) = self.add_forwarded(forwarded)? {
             return Ok(verdict);
         }
 

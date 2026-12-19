@@ -221,3 +221,15 @@ which translates to
 ```
 
 That is it, the protocol is now ready for execution --- see [the next chapter](running_a_protocol.md) for details.
+
+## Other tools
+
+This example does not need them, but other protocols may use:
+
+- [`compute_fork_public`](protocol_author_api::compute_fork_public) (and its other variants) and [`merge`](protocol_author_api::merge) to take one of two paths depending on the data (e.g. for error rounds);
+- [`first_of`](protocol_author_api::first_of) for a dependency that can be satisfied in either of two ways;
+- [`forwarded_message`](protocol_author_api::forwarded_message) to forward the messages received from other parties, with their signatures intact, so that functions of the forwarded values are provable;
+- [`with_prefix`](protocol_author_api::with_prefix) to use the same graph-building code several times in one protocol (e.g. a sub-protocol).
+
+See the [formalism](formalism.md) chapter for their semantics.
+The `ayatori-rbc` crate (reliable broadcast) is an example of a protocol that uses forwarding and `first_of`.

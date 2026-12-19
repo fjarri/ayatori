@@ -12,6 +12,7 @@
 use alloc::{
     collections::{BTreeMap, BTreeSet},
     format,
+    string::String,
 };
 use core::marker::PhantomData;
 
@@ -20,9 +21,10 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     classes::{Fail, Prov},
-    entities::{Erasable, PartyGroup, SessionParameters},
-    graph::{Label, NodeKind},
+    entities::{Erasable, PartyGroup, SessionParameters, SignedValue},
+    graph::{Label, NodeKind, NodeRef},
     nodes::{Forwardable, Mapping, Node, Scalar, Sent},
+    values::Collection,
 };
 
 /// A type that can be sent in a message.
@@ -190,18 +192,22 @@ impl<SP: SessionParameters, T: MessageValue> Node<Prov, Forwardable<SP, T>> {
     }
 }
 
-/// Creates the two halves of a channel for forwarded messages with the label `label`.
+/// The type of the payload of a forwarded message: the original signed values, keyed by the original sender.
+type ForwardedPayload<SP> = BTreeMap<<SP as SessionParameters>::Verifier, SignedValue<SP>>;
+
+/// Creates the two halves of a channel for forwarded messages with the label `label`,
+/// for the original messages with values of type `T`.
 #[must_use]
 pub fn forwarded_message<SP: SessionParameters, T: MessageValue>(
     label: &str,
 ) -> (ForwardedMessageOut<SP, T>, ForwardedMessageIn<SP, T>) {
     (
         ForwardedMessageOut {
-            label: Label::new::<BTreeMap<SP::Verifier, T>>(label),
+            label: Label::new::<ForwardedPayload<SP>>(label),
             phantom: PhantomData,
         },
         ForwardedMessageIn {
-            label: Label::new::<BTreeMap<SP::Verifier, T>>(label),
+            label: Label::new::<ForwardedPayload<SP>>(label),
             phantom: PhantomData,
         },
     )
@@ -216,7 +222,8 @@ pub struct ForwardedMessageOut<SP: SessionParameters, T> {
 
 impl<SP: SessionParameters, T: MessageValue> ForwardedMessageOut<SP, T> {
     /// `send-forwarded(L_forwarded, fwd, P_senders, P_destinations) -> sent`:
-    /// once the messages from all of `senders` are received, sends them to every party in `destinations`.
+    /// once the messages from all of `senders` are received (and have passed the same checks
+    /// as the ones [`Node::unpack`] performs), sends them to every party in `destinations`.
     #[must_use]
     pub fn send(
         self,
@@ -244,25 +251,84 @@ pub struct ForwardedMessageIn<SP: SessionParameters, T> {
 }
 
 impl<SP: SessionParameters, T: MessageValue> ForwardedMessageIn<SP, T> {
-    /// `receive-forwarded(L_forwarded, L_original, P_senders, Q_forwarders) -> m`.
+    /// The first part of `receive-forwarded(L_forwarded, L_original, P_senders, Q_forwarders) -> m`:
+    /// receives the forwarded messages that were originally sent with the label `original_label`
+    /// by the parties in `senders`.
     ///
-    /// The result is keyed by the original sender; each value is a map keyed by the original destination
-    /// (the party that forwarded it to us). So `m[c][b]` is "what `c` sent to `b` with the label `original_label`,
-    /// as reported by `b`".
+    /// The returned object can be used to collect the forwarded messages from a quorum of forwarders
+    /// (possibly several times, with different quorums).
     #[must_use]
-    pub fn receive(
-        self,
-        original_label: &str,
-        senders: &BTreeSet<SP::Verifier>,
+    pub fn receive(self, original_label: &str, senders: &BTreeSet<SP::Verifier>) -> ForwardedMessages<SP, T> {
+        let name = format!("verified-forward|{}", self.label);
+        ForwardedMessages {
+            node: NodeRef::new(
+                name,
+                NodeKind::ReceiveForwarded {
+                    label: self.label,
+                    original_label: Label::new::<T>(original_label),
+                    senders: senders.clone(),
+                },
+            ),
+            phantom: PhantomData,
+        }
+    }
+}
+
+/// Received forwarded messages, to be collected from a quorum of forwarders.
+#[derive_where(Debug)]
+pub struct ForwardedMessages<SP: SessionParameters, T> {
+    node: NodeRef<SP>,
+    phantom: PhantomData<fn() -> T>,
+}
+
+impl<SP: SessionParameters, T: MessageValue> ForwardedMessages<SP, T> {
+    /// The second part of `receive-forwarded(L_forwarded, L_original, P_senders, Q_forwarders) -> m`:
+    /// waits until the forwarded messages are received from a quorum of `forwarders`.
+    ///
+    /// The result is keyed by the original sender; each value is a collection keyed by the original destination
+    /// (the party that forwarded it to us). So `m[c].get(b)` is "what `c` sent to `b` with the original label,
+    /// as reported by `b`".
+    ///
+    /// A failure of a provable mapping function of `m` for the entry `c` is provable,
+    /// since all the values in `m[c]` are signed by `c`.
+    #[must_use]
+    pub fn collect(&self, forwarders: &impl PartyGroup<SP::Verifier>) -> Node<Prov, Mapping<SP, Collection<SP, T>>> {
+        self.collect_impl(None, forwarders)
+    }
+
+    /// Same as [`collect`](Self::collect), but with a disambiguator added to the slot names.
+    ///
+    /// Use instead of [`collect`](Self::collect) when the same forwarded messages need to be collected more than once
+    /// (e.g. with different quorums).
+    #[must_use]
+    pub fn collect_into(
+        &self,
+        disambiguator: &str,
         forwarders: &impl PartyGroup<SP::Verifier>,
-    ) -> Node<Prov, Mapping<SP, BTreeMap<SP::Verifier, T>>> {
+    ) -> Node<Prov, Mapping<SP, Collection<SP, T>>> {
+        self.collect_impl(Some(disambiguator), forwarders)
+    }
+
+    fn collect_impl(
+        &self,
+        disambiguator: Option<&str>,
+        forwarders: &impl PartyGroup<SP::Verifier>,
+    ) -> Node<Prov, Mapping<SP, Collection<SP, T>>> {
+        let label = match &self.node.node().kind {
+            NodeKind::ReceiveForwarded { label, .. } => format!("{label}"),
+            _ => String::new(),
+        };
+        let name = disambiguator.map_or_else(
+            || format!("received-forward|{label}"),
+            |disambiguator| format!("received-forward|{label}({disambiguator})"),
+        );
         Node::new(Mapping::new(
-            format!("received-forward|{}", self.label),
-            NodeKind::ReceiveForwarded {
-                label: self.label,
-                original_label: original_label.into(),
-                senders: senders.clone(),
+            name,
+            NodeKind::CollectForwarded {
+                arg: self.node.clone(),
+                disambiguator: disambiguator.map(String::from),
                 forwarders: forwarders.clone_box(),
+                make: Collection::<SP, T>::make_value,
             },
         ))
     }

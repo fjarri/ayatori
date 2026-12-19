@@ -12,9 +12,10 @@ mod ruleset;
 mod tests;
 
 pub(crate) use actions::{
-    Action, CollectAction, ComputeDeserializeElementAction, ComputeMappingElementAction, ComputeScalarAction,
-    ComputeSerializeAndSignElementAction, ComputeSerializeAndSignScalarAction, ForkOutputAction, MergeScalarsAction,
-    SendBCAction, SendDMAction,
+    Action, CheckForwardedAction, CollectAction, ComputeDeserializeElementAction, ComputeMappingElementAction,
+    ComputeScalarAction, ComputeSerializeAndSignElementAction, ComputeSerializeAndSignScalarAction,
+    DeserializeForwardedAction, FirstOfAction, ForkOutputAction, MergeScalarsAction, SendBCAction, SendDMAction,
+    TransposeForwardedAction,
 };
-pub(crate) use rules::OnError;
+pub(crate) use rules::{EvidenceSource, OnError};
 pub(crate) use ruleset::{Ruleset, RulesetStateChange, find_node};

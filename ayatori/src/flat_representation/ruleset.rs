@@ -9,21 +9,90 @@ use core::fmt::{self, Display};
 
 use super::{
     actions::Action,
-    rules::{CollectRule, MappingRule, OnError, ScalarRule, SendBCRule, SendDMRule},
+    rules::{CollectRule, EvidenceSource, MappingRule, OnError, ScalarRule, SendBCRule, SendDMRule},
 };
 #[cfg(feature = "dev")]
 use crate::typed_graph::ScalarFunction;
 use crate::{
     entities::{
-        AnyTag, CollectedTag, ComputedMappingTag, ComputedScalarTag, FullName, LocalSignedBCTag, LocalSignedDMTag,
-        MappingTag, MergedScalarTag, RemoteSignedTag, RuntimeError, ScalarArgumentTag, ScalarTag, ThresholdGroup,
-        Value,
+        AnyTag, CollectedTag, ComputedMappingTag, ComputedScalarTag, FirstOfTag, FullName, LocalSignedBCTag,
+        LocalSignedDMTag, MappingTag, MergedScalarTag, PartyGroup, ReceivedForwardTag, RemoteSignedTag, RuntimeError,
+        ScalarArgumentTag, ScalarTag, SignedValue, ThresholdGroup, TransposedForwardTag, Value, VerifiedForwardTag,
+        VerifiedValue,
     },
     traits::SessionParameters,
     typed_graph::{
-        Edges, MappingFunction, NodeKind, NodeRef, Shape, check_satisfiable, leaves_first, make_sent_all, roots_first,
+        Edges, Label, MappingFunction, NodeKind, NodeRef, Shape, check_satisfiable, leaves_first, make_sent_all,
+        roots_first,
     },
 };
+
+/// The forwarded label, the original label, and the original senders.
+type ForwardedLabels<'a, SP> = (
+    &'a Label<SP>,
+    &'a Label<SP>,
+    &'a BTreeSet<<SP as SessionParameters>::Verifier>,
+);
+
+/// The labels of a forwarded message channel (the forwarded one and the original one)
+/// and the senders of the original messages, taken from a [`NodeKind::ReceiveForwarded`] node.
+fn forwarded_labels<SP: SessionParameters>(node: &NodeRef<SP>) -> Result<ForwardedLabels<'_, SP>, RuntimeError> {
+    match &node.node().kind {
+        NodeKind::ReceiveForwarded {
+            label,
+            original_label,
+            senders,
+        } => Ok((label, original_label, senders)),
+        _ => Err(RuntimeError::new(format!(
+            "Expected `{}` to be a node receiving forwarded messages",
+            node.node().full_name()
+        ))),
+    }
+}
+
+/// The label of a [`NodeKind::ReceiveForwardable`] node.
+fn forwardable_label<SP: SessionParameters>(node: &NodeRef<SP>) -> Result<&Label<SP>, RuntimeError> {
+    match &node.node().kind {
+        NodeKind::ReceiveForwardable { label } => Ok(label),
+        _ => Err(RuntimeError::new(format!(
+            "Expected `{}` to be a forwardable node",
+            node.node().full_name()
+        ))),
+    }
+}
+
+/// The value of the collection of the original messages to be forwarded:
+/// the signed values (stored as verified ones), keyed by the original sender.
+fn make_forwarded_payload<SP: SessionParameters>(
+    entries: BTreeMap<SP::Verifier, Value>,
+) -> Result<Value, RuntimeError> {
+    let payload = entries
+        .into_iter()
+        .map(|(id, value)| {
+            let signed_value = value.downcast_ref::<VerifiedValue<SP>>()?.clone().unverify();
+            Ok((id, signed_value))
+        })
+        .collect::<Result<BTreeMap<SP::Verifier, SignedValue<SP>>, RuntimeError>>()?;
+    Ok(Value::new(payload))
+}
+
+/// The value of the collection of verified forwarded messages: the erased entries as they are.
+#[expect(clippy::unnecessary_wraps, reason = "has to match the `MakeCollected` signature")]
+fn make_erased_collection<SP: SessionParameters>(
+    entries: BTreeMap<SP::Verifier, Value>,
+) -> Result<Value, RuntimeError> {
+    Ok(Value::new(entries))
+}
+
+/// What the evidence verifier needs to know about the collected forwarded messages
+/// it receives in the evidence (instead of computing them).
+#[derive_where::derive_where(Debug)]
+pub(crate) struct ForwardedLeaf<SP: SessionParameters> {
+    /// The label every forwarded value must have.
+    pub(crate) original_label: FullName,
+    /// The forwarded values must come from a quorum of these.
+    pub(crate) forwarders: Box<dyn PartyGroup<SP::Verifier>>,
+}
 
 /// The name of the slot holding the RNG source.
 const RNG_SLOT_NAME: &str = "rng";
@@ -81,9 +150,11 @@ fn node_slot<SP: SessionParameters>(
         NodeKind::Collect { arg, disambiguator, .. } => {
             CollectedTag::new(mapping_slot(arg)?, disambiguator.as_deref()).into()
         }
-        NodeKind::SendBroadcast { label, .. } => LocalSignedBCTag::from_full_name(label.full_name())
-            .to_broadcast_message_sent()
-            .into(),
+        NodeKind::SendBroadcast { label, .. } | NodeKind::SendForwarded { label, .. } => {
+            LocalSignedBCTag::from_full_name(label.full_name())
+                .to_broadcast_message_sent()
+                .into()
+        }
         NodeKind::SendDirect { label, .. } => LocalSignedDMTag::from_full_name(label.full_name())
             .to_direct_message_sent()
             .to_sent_all()
@@ -91,16 +162,31 @@ fn node_slot<SP: SessionParameters>(
         NodeKind::ReceiveBroadcast { label } | NodeKind::ReceiveDirect { label } => {
             RemoteSignedTag::from_full_name(label.full_name()).to_received().into()
         }
-        NodeKind::ReceiveForwardable { .. }
-        | NodeKind::UnpackForwardable { .. }
-        | NodeKind::SendForwarded { .. }
-        | NodeKind::ReceiveForwarded { .. } => {
-            return Err(RuntimeError::new(format!(
-                "Node `{full_name}`: forwarding is not supported by the graph processing yet"
-            )));
+        NodeKind::ReceiveForwardable { label } => RemoteSignedTag::from_full_name(label.full_name()).into(),
+        NodeKind::UnpackForwardable { arg } => RemoteSignedTag::from_full_name(forwardable_label(arg)?.full_name())
+            .to_received()
+            .into(),
+        NodeKind::ReceiveForwarded { label, .. } => VerifiedForwardTag::from_full_name(label.full_name()).into(),
+        NodeKind::CollectForwarded { arg, disambiguator, .. } => {
+            let (label, _, _) = forwarded_labels(arg)?;
+            ReceivedForwardTag::new(label.full_name(), disambiguator.as_deref()).into()
+        }
+        NodeKind::FirstOf { left, right } => {
+            FirstOfTag::new(&format!("{}, {}", scalar_slot(left)?, scalar_slot(right)?)).into()
         }
     };
     Ok(slot)
+}
+
+/// The slots of the internal nodes a node expands into that can fail (and therefore be referenced by evidence),
+/// besides the node's own slot.
+fn internal_slots<SP: SessionParameters>(node: &NodeRef<SP>) -> Vec<AnyTag> {
+    match &node.node().kind {
+        NodeKind::ReceiveForwardable { label } | NodeKind::ReceiveForwarded { label, .. } => {
+            Vec::from([RemoteSignedTag::from_full_name(label.full_name()).to_received().into()])
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// Finds the node of the graph with the output node `root` whose value is stored in the slot `tag`.
@@ -108,7 +194,7 @@ pub(crate) fn find_node<SP: SessionParameters>(root: &NodeRef<SP>, tag: &AnyTag)
     let mut slots = BTreeMap::new();
     for node in leaves_first(root, Edges::All) {
         let slot = node_slot(&node, &slots)?;
-        if &slot == tag {
+        if &slot == tag || internal_slots(&node).contains(tag) {
             return Ok(node);
         }
         slots.insert(node.id(), slot);
@@ -188,7 +274,8 @@ fn propagate_groups_from<SP: SessionParameters>(
     root_ids: BTreeSet<SP::Verifier>,
 ) -> BTreeMap<usize, BTreeSet<SP::Verifier>> {
     let mut groups = BTreeMap::<usize, BTreeSet<SP::Verifier>>::new();
-    if root.node().kind.shape() == Shape::Mapping {
+    let has_entries = |node: &NodeRef<SP>| matches!(node.node().kind.shape(), Shape::Mapping | Shape::Forwardable);
+    if has_entries(root) {
         groups.insert(root.id(), root_ids);
     }
 
@@ -198,11 +285,13 @@ fn propagate_groups_from<SP: SessionParameters>(
         let (ids, args) = match kind {
             NodeKind::Collect { arg, group, .. } => (group.ids().clone(), Vec::from([arg])),
             NodeKind::SendDirect { arg, destinations, .. } => (destinations.clone(), Vec::from([arg])),
+            NodeKind::SendForwarded { arg, senders, .. } => (senders.clone(), Vec::from([arg])),
+            NodeKind::CollectForwarded { arg, forwarders, .. } => (forwarders.ids().clone(), Vec::from([arg])),
             _ if kind.shape() == Shape::Mapping => (groups.get(&node.id()).cloned().unwrap_or_default(), kind.args()),
             _ => continue,
         };
         for arg in args {
-            if arg.node().kind.shape() == Shape::Mapping {
+            if has_entries(arg) {
                 groups.entry(arg.id()).or_default().extend(ids.iter().cloned());
             }
         }
@@ -211,16 +300,36 @@ fn propagate_groups_from<SP: SessionParameters>(
     groups
 }
 
-/// The labels of the messages that the value of `node` is computed from
-/// (the evidence for a provable failure of `node`).
-fn evidence_labels<SP: SessionParameters>(node: &NodeRef<SP>) -> BTreeSet<FullName> {
-    leaves_first(node, Edges::ArgsOnly)
-        .iter()
-        .filter_map(|node| match &node.node().kind {
-            NodeKind::ReceiveBroadcast { label } | NodeKind::ReceiveDirect { label } => Some(label.full_name()),
-            _ => None,
-        })
-        .collect()
+/// The messages that the value of `node` is computed from (the evidence for a provable failure of `node`).
+///
+/// Collected forwarded messages are taken as they are (they consist of the values signed by the original sender),
+/// without going further to the forwarded messages they were extracted from.
+fn evidence_sources<SP: SessionParameters>(node: &NodeRef<SP>) -> BTreeSet<EvidenceSource> {
+    let mut sources = BTreeSet::new();
+    let mut visited = BTreeSet::new();
+    let mut stack = Vec::from([node.clone()]);
+    while let Some(node) = stack.pop() {
+        if !visited.insert(node.id()) {
+            continue;
+        }
+        match &node.node().kind {
+            NodeKind::ReceiveBroadcast { label }
+            | NodeKind::ReceiveDirect { label }
+            | NodeKind::ReceiveForwardable { label } => {
+                sources.insert(EvidenceSource::Message(label.full_name()));
+            }
+            NodeKind::CollectForwarded { arg, disambiguator, .. } => {
+                if let Ok((label, _, _)) = forwarded_labels(arg) {
+                    sources.insert(EvidenceSource::Forwarded(TransposedForwardTag::new(
+                        label.full_name(),
+                        disambiguator.as_deref(),
+                    )));
+                }
+            }
+            kind => stack.extend(kind.args().into_iter().cloned()),
+        }
+    }
+    sources
 }
 
 #[derive_where::derive_where(Debug)]
@@ -234,6 +343,8 @@ pub(crate) struct Ruleset<SP: SessionParameters> {
     public_values: Vec<(ScalarTag, Value)>,
     secret_inputs: BTreeMap<String, ScalarArgumentTag>,
     rng_slot: Option<ScalarArgumentTag>,
+    /// Collected forwarded messages taken from the evidence (only in verification mode).
+    forwarded_leaves: BTreeMap<TransposedForwardTag, ForwardedLeaf<SP>>,
 }
 
 impl<SP: SessionParameters> Ruleset<SP> {
@@ -256,7 +367,12 @@ impl<SP: SessionParameters> Ruleset<SP> {
     pub fn new_for_verification(target: &NodeRef<SP>, guilty_party: &SP::Verifier) -> Result<Self, RuntimeError> {
         let provable = match &target.node().kind {
             NodeKind::ComputeMapping { function, .. } => matches!(function, MappingFunction::Provable(_)),
-            NodeKind::ReceiveBroadcast { .. } | NodeKind::ReceiveDirect { .. } => true,
+            NodeKind::ReceiveBroadcast { .. }
+            | NodeKind::ReceiveDirect { .. }
+            | NodeKind::ReceiveForwardable { .. }
+            | NodeKind::UnpackForwardable { .. }
+            | NodeKind::ReceiveForwarded { .. }
+            | NodeKind::CollectForwarded { .. } => true,
             _ => false,
         };
         if !provable {
@@ -294,6 +410,7 @@ impl<SP: SessionParameters> Ruleset<SP> {
         let mut public_values = Vec::new();
         let mut secret_inputs = BTreeMap::new();
         let mut rng_slot = None;
+        let mut forwarded_leaves = BTreeMap::new();
 
         // Leaves first, so that the slots of the arguments are known by the time we get to a node.
         // (It also makes the sequence of rules more logical in case someone has to look at it during debugging.)
@@ -383,7 +500,7 @@ impl<SP: SessionParameters> Ruleset<SP> {
                 }
                 NodeKind::ComputeMapping { function, args } => {
                     let on_error = match function {
-                        MappingFunction::Provable(_) => OnError::CollectEvidence(evidence_labels(&node)),
+                        MappingFunction::Provable(_) => OnError::CollectEvidence(evidence_sources(&node)),
                         _ => OnError::Escalate,
                     };
                     let args = args.iter().map(slot_of).collect::<Result<Vec<_>, _>>()?;
@@ -463,17 +580,149 @@ impl<SP: SessionParameters> Ruleset<SP> {
                         matches!(inner.kind, NodeKind::ReceiveDirect { .. }),
                         dependencies,
                         &possible_ids(&node),
-                        OnError::CollectEvidence(BTreeSet::from([message_name])),
+                        OnError::CollectEvidence(BTreeSet::from([EvidenceSource::Message(message_name)])),
                     ));
                 }
-                NodeKind::ReceiveForwardable { .. }
-                | NodeKind::UnpackForwardable { .. }
-                | NodeKind::SendForwarded { .. }
-                | NodeKind::ReceiveForwarded { .. } => {
-                    // `node_slot()` has already returned an error for these.
-                    return Err(RuntimeError::new(format!(
-                        "Node `{full_name}`: forwarding is not supported by the graph processing yet"
-                    )));
+                NodeKind::ReceiveForwardable { label } => {
+                    // Same as `ReceiveDirect`, but the received values are kept in the `signed-remote` slot,
+                    // which serves as the value of the node.
+                    // The deserialized values go to the slot of the corresponding `unpack-forwardable` node,
+                    // which does not have any rules of its own.
+                    // They are computed even if the node is not used, since forwarding uses them as a precondition.
+                    let message_name = label.full_name();
+                    registry.register_incoming_label(node.id(), message_name.clone())?;
+                    mapping_rules.push(MappingRule::new_deserialize(
+                        RemoteSignedTag::from_full_name(message_name.clone()),
+                        label.serde_adapter.clone(),
+                        true,
+                        dependencies,
+                        &possible_ids(&node),
+                        OnError::CollectEvidence(BTreeSet::from([EvidenceSource::Message(message_name)])),
+                    ));
+                }
+                NodeKind::UnpackForwardable { .. } => {}
+                NodeKind::SendForwarded {
+                    label,
+                    arg,
+                    senders,
+                    destinations,
+                } => {
+                    // Collect the original signed values from all of `senders` (but only the ones that passed
+                    // the checks of `deserialize-and-check`, otherwise the forwarder could be blamed for them),
+                    // and broadcast the collection.
+                    let original = RemoteSignedTag::from_full_name(forwardable_label(arg)?.full_name());
+                    let message_name = label.full_name();
+                    registry.register_outgoing_label(node.id(), message_name.clone())?;
+                    let local = LocalSignedBCTag::from_full_name(message_name.clone());
+                    registry.register_slot(&node, local.clone().into())?;
+                    let collected = CollectedTag::new(original.clone().into(), None);
+                    registry.register_slot(&node, collected.clone().into())?;
+                    collect_rules.push(CollectRule::new_with_source(
+                        collected.clone().into(),
+                        original.to_received().into(),
+                        original.into(),
+                        Box::new(ThresholdGroup::new(senders)),
+                        make_forwarded_payload::<SP>,
+                        Vec::new(),
+                    ));
+                    scalar_rules.push(ScalarRule::new_serialize_and_sign(
+                        local.clone(),
+                        collected.into(),
+                        message_name,
+                        label.serde_adapter.clone(),
+                    ));
+                    send_bc_rules.push(SendBCRule::new(local, destinations.clone(), dependencies));
+                }
+                NodeKind::ReceiveForwarded {
+                    label,
+                    original_label,
+                    senders,
+                } => {
+                    // Receive the forwarded messages as broadcasts, then check that the values in them
+                    // are authentic (failures are blamed on the forwarder, who signed the forwarded message).
+                    let message_name = label.full_name();
+                    registry.register_incoming_label(node.id(), message_name.clone())?;
+                    let remote = RemoteSignedTag::from_full_name(message_name.clone());
+                    registry.register_slot(&node, remote.clone().into())?;
+                    let evidence = OnError::CollectEvidence(BTreeSet::from([EvidenceSource::Message(message_name)]));
+                    mapping_rules.push(MappingRule::new_deserialize(
+                        remote.clone(),
+                        label.serde_adapter.clone(),
+                        false,
+                        dependencies,
+                        &possible_ids(&node),
+                        evidence.clone(),
+                    ));
+                    let AnyTag::Mapping(MappingTag::VerifiedForward(store_in)) = slot else {
+                        return Err(RuntimeError::new(format!(
+                            "Unexpected slot `{slot}` for forwarded messages"
+                        )));
+                    };
+                    mapping_rules.push(MappingRule::new_check_forwarded(
+                        store_in,
+                        remote.to_received(),
+                        original_label.full_name(),
+                        senders.clone(),
+                        &possible_ids(&node),
+                        evidence,
+                    ));
+                }
+                NodeKind::CollectForwarded {
+                    arg,
+                    disambiguator,
+                    forwarders,
+                    make,
+                } => {
+                    let (label, original_label, senders) = forwarded_labels(arg)?;
+                    let transposed = TransposedForwardTag::new(label.full_name(), disambiguator.as_deref());
+                    registry.register_slot(&node, transposed.clone().into())?;
+                    match mode {
+                        Mode::Execution => {
+                            // Collect the verified forwarded messages from a quorum of forwarders,
+                            // and rearrange them by the original sender.
+                            let verified = VerifiedForwardTag::from_full_name(label.full_name());
+                            let collected = CollectedTag::new(verified.clone().into(), disambiguator.as_deref());
+                            registry.register_slot(&node, collected.clone().into())?;
+                            collect_rules.push(CollectRule::new(
+                                collected.clone().into(),
+                                verified.into(),
+                                forwarders.clone_box(),
+                                make_erased_collection::<SP>,
+                                dependencies,
+                            ));
+                            let ids = possible_ids(&node).intersection(senders).cloned().collect();
+                            mapping_rules.push(MappingRule::new_transpose(transposed.clone(), collected.into(), &ids));
+                        }
+                        Mode::Verification => {
+                            // The rearranged messages for the guilty party are a part of the evidence.
+                            forwarded_leaves.insert(
+                                transposed.clone(),
+                                ForwardedLeaf {
+                                    original_label: original_label.full_name(),
+                                    forwarders: forwarders.clone_box(),
+                                },
+                            );
+                        }
+                    }
+                    mapping_rules.push(MappingRule::new_deserialize_forwarded(
+                        transposed.to_received_forward(),
+                        transposed.clone(),
+                        original_label.serde_adapter.clone(),
+                        *make,
+                        &possible_ids(&node),
+                        OnError::CollectEvidence(BTreeSet::from([EvidenceSource::Forwarded(transposed)])),
+                    ));
+                }
+                NodeKind::FirstOf { left, right } => {
+                    let AnyTag::Scalar(ScalarTag::FirstOf(store_in)) = slot else {
+                        return Err(RuntimeError::new(format!("Unexpected slot `{slot}` for `first-of`")));
+                    };
+                    scalar_rules.push(ScalarRule::new_first_of(
+                        store_in,
+                        scalar_slot_of(left)?,
+                        scalar_slot_of(right)?,
+                        dependencies,
+                    ));
                 }
             }
         }
@@ -488,6 +737,7 @@ impl<SP: SessionParameters> Ruleset<SP> {
             public_values,
             secret_inputs,
             rng_slot,
+            forwarded_leaves,
         })
     }
 
@@ -648,6 +898,11 @@ impl<SP: SessionParameters> Ruleset<SP> {
     /// The slot for the RNG source, if the graph uses the RNG.
     pub fn rng_slot(&self) -> Option<&ScalarArgumentTag> {
         self.rng_slot.as_ref()
+    }
+
+    /// The collected forwarded messages that are taken from the evidence (in verification mode).
+    pub fn forwarded_leaves(&self) -> &BTreeMap<TransposedForwardTag, ForwardedLeaf<SP>> {
+        &self.forwarded_leaves
     }
 
     /// The slot of the output node (in verification mode, the slot of the verified node).

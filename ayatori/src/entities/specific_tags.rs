@@ -71,9 +71,23 @@ macro_rules! define_tag_type {
         $type_name:ident, $anytag_variant:ident($category:ident :: $category_variant:ident)
         $(, $ctor:ident)*
     ) => {
+        define_tag_type!(
+            $(#[$meta])*
+            $display
+            $type_name(FullName), $anytag_variant($category::$category_variant)
+            $(, $ctor)*
+        );
+    };
+
+    (
+        $(#[$meta:meta])*
+        $display:literal
+        $type_name:ident($inner:ty), $anytag_variant:ident($category:ident :: $category_variant:ident)
+        $(, $ctor:ident)*
+    ) => {
         $(#[$meta])*
         #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-        pub(crate) struct $type_name(FullName);
+        pub(crate) struct $type_name($inner);
 
         impl From<$type_name> for $category {
             fn from(source: $type_name) -> Self {
@@ -128,6 +142,35 @@ macro_rules! define_tag_type {
             }
         }
     };
+
+    (@ctor $type_name:ident, from_forward_name) => {
+        impl $type_name {
+            pub(crate) fn new(label: FullName, disambiguator: Option<&str>) -> Self {
+                Self(ForwardName {
+                    label,
+                    disambiguator: disambiguator.map(String::from),
+                })
+            }
+        }
+    };
+}
+
+/// The name of a slot created for a collection of forwarded messages:
+/// the label of the forwarded messages and a disambiguator distinguishing several collections of the same label.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub(crate) struct ForwardName {
+    label: FullName,
+    disambiguator: Option<String>,
+}
+
+impl Display for ForwardName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> Result<(), fmt::Error> {
+        write!(f, "{}", self.label)?;
+        if let Some(disambiguator) = &self.disambiguator {
+            write!(f, ", {disambiguator}")?;
+        }
+        Ok(())
+    }
 }
 
 define_tag_type!(
@@ -214,6 +257,41 @@ define_tag_type!(
     "signed-remote({0})"
     RemoteSignedTag, Mapping(MappingTag::RemoteSigned), from_full_name
 );
+
+define_tag_type!(
+    /// Forwarded messages that passed the authenticity checks, keyed by the forwarder.
+    /// The name of the tag will come from the label of the forwarded messages.
+    /// The contents are `BTreeMap<Verifier, SignedValue>` (original sender to the forwarded value).
+    "verified-forward({0})"
+    VerifiedForwardTag, Mapping(MappingTag::VerifiedForward), from_full_name
+);
+
+define_tag_type!(
+    /// A collection of verified forwarded messages, rearranged to be keyed by the original sender.
+    /// The contents are `BTreeMap<Verifier, SignedValue>` (the forwarder to the value the original sender sent to it).
+    "transposed-forward({0})"
+    TransposedForwardTag(ForwardName), Mapping(MappingTag::TransposedForward), from_forward_name
+);
+
+define_tag_type!(
+    /// Deserialized forwarded messages, keyed by the original sender.
+    /// The contents are a `Collection` of the values the original sender sent to each forwarder.
+    "received-forward({0})"
+    ReceivedForwardTag(ForwardName), Mapping(MappingTag::ReceivedForward), from_forward_name
+);
+
+define_tag_type!(
+    /// A marker that one of the two given nodes is available.
+    /// The contents of the value are `()`.
+    "first-of({0})"
+    FirstOfTag, Scalar(ScalarTag::FirstOf), new
+);
+
+impl TransposedForwardTag {
+    pub fn to_received_forward(&self) -> ReceivedForwardTag {
+        ReceivedForwardTag(self.0.clone())
+    }
+}
 
 impl SentDMTag {
     pub fn to_sent_all(&self) -> SentAllTag {

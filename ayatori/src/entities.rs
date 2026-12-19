@@ -7,8 +7,9 @@ mod union_tags;
 mod value;
 
 pub(crate) use specific_tags::{
-    CollectedTag, ComputedMappingTag, ComputedScalarTag, LocalSignedBCTag, LocalSignedDMTag, MergedScalarTag,
-    ReceivedTag, RemoteSignedTag, ScalarArgumentTag, SentBCTag, SentDMTag,
+    CollectedTag, ComputedMappingTag, ComputedScalarTag, FirstOfTag, LocalSignedBCTag, LocalSignedDMTag,
+    MergedScalarTag, ReceivedForwardTag, ReceivedTag, RemoteSignedTag, ScalarArgumentTag, SentBCTag, SentDMTag,
+    TransposedForwardTag, VerifiedForwardTag,
 };
 pub(crate) use union_tags::{AnyTag, MappingTag, ScalarTag};
 pub(crate) use value::Value;

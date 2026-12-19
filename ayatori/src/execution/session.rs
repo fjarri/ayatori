@@ -14,18 +14,18 @@ use itertools::Itertools;
 use signature::Keypair;
 
 use super::{
-    evidence::{ConflictingMessagesEvidence, Evidence, EvidenceKind, SenderErrorEvidence},
+    evidence::{ConflictingMessagesEvidence, Evidence, EvidenceKind, ForwardedEvidence, SenderErrorEvidence},
     storage::Storage,
-    task::{PreprocessMessageTask, SessionUpdate, SessionUpdateEnum, Task, TaskContext},
+    task::{ForwardedBundle, PreprocessMessageTask, SessionUpdate, SessionUpdateEnum, Task, TaskContext},
 };
 #[cfg(feature = "dev")]
 use crate::dev::Replacement;
 use crate::{
     entities::{
-        AnyTag, Erasable, FullName, MappingTag, Message, MessageId, RemoteSignedTag, RuntimeError, ScalarTag,
-        SessionId, SignedValue, SpuriousError, Value, VerifiedValue,
+        AnyTag, Erasable, MappingTag, Message, MessageId, RemoteSignedTag, RuntimeError, ScalarTag, SessionId,
+        SignedValue, SpuriousError, Value, VerifiedValue,
     },
-    flat_representation::{OnError, Ruleset, RulesetStateChange},
+    flat_representation::{EvidenceSource, OnError, Ruleset, RulesetStateChange},
     traced_error::{Traceable, TraceableResult},
     traits::{BuildContext, Protocol, SessionParameters},
     typed_graph::{NodeRef, RngSource},
@@ -400,10 +400,10 @@ where
                     guilty_party,
                     format!("Error when calculating `{store_in}`: {error}"),
                 )),
-                OnError::CollectEvidence(message_names) => {
-                    let signed_values = collect_evidence(&self.storage, &guilty_party, &message_names)
+                OnError::CollectEvidence(sources) => {
+                    let (signed_values, forwarded) = collect_evidence(&self.storage, &guilty_party, &sources)
                         .or_with_context(|| format!("Failed to collect evidence for {store_in} failure"))?;
-                    let evidence = SenderErrorEvidence::new(&self.verifier, &store_in, signed_values, error);
+                    let evidence = SenderErrorEvidence::new(&self.verifier, &store_in, signed_values, forwarded, error);
                     Ok(self.register_provable_error(Evidence::new(&self.data.id, &guilty_party, evidence.into())))
                 }
             },
@@ -435,27 +435,50 @@ where
     }
 }
 
+/// The guilty party's signed messages, and its values forwarded by other parties.
+type CollectedEvidence<SP> = (Vec<SignedValue<SP>>, Vec<ForwardedEvidence<SP>>);
+
+/// Collects the parts of the evidence of a failure of a computation for `guilty_party`:
+/// the signed messages it sent, and the values it sent that were forwarded to us by other parties.
 pub(crate) fn collect_evidence<SP: SessionParameters>(
     storage: &Storage<SP::Verifier>,
     guilty_party: &SP::Verifier,
-    message_names: &BTreeSet<FullName>,
-) -> Result<Vec<SignedValue<SP>>, RuntimeError> {
+    sources: &BTreeSet<EvidenceSource>,
+) -> Result<CollectedEvidence<SP>, RuntimeError> {
     let mut signed_values = Vec::new();
-    for name in message_names {
-        let value = storage
-            .get_elem(
-                &MappingTag::from(RemoteSignedTag::new_with_full_name(name)),
-                guilty_party,
-            )
-            .or_with_context(|| format!("Failed to get the signed message `{name}`"))?;
-        let signed_value = value
-            .downcast_ref::<VerifiedValue<SP>>()
-            .or_with_context(|| format!("Failed to downcast the signed message `{name}`"))?
-            .clone()
-            .unverify();
-        signed_values.push(signed_value);
+    let mut forwarded = Vec::new();
+    for source in sources {
+        match source {
+            EvidenceSource::Message(name) => {
+                let value = storage
+                    .get_elem(
+                        &MappingTag::from(RemoteSignedTag::new_with_full_name(name)),
+                        guilty_party,
+                    )
+                    .or_with_context(|| format!("Failed to get the signed message `{name}`"))?;
+                let signed_value = value
+                    .downcast_ref::<VerifiedValue<SP>>()
+                    .or_with_context(|| format!("Failed to downcast the signed message `{name}`"))?
+                    .clone()
+                    .unverify();
+                signed_values.push(signed_value);
+            }
+            EvidenceSource::Forwarded(tag) => {
+                let value = storage
+                    .get_elem(&MappingTag::from(tag.clone()), guilty_party)
+                    .or_with_context(|| format!("Failed to get the forwarded values `{tag}`"))?;
+                let values = value
+                    .downcast_ref::<ForwardedBundle<SP>>()
+                    .or_with_context(|| format!("Failed to downcast the forwarded values `{tag}`"))?
+                    .clone();
+                forwarded.push(ForwardedEvidence {
+                    tag: tag.clone(),
+                    values,
+                });
+            }
+        }
     }
-    Ok(signed_values)
+    Ok((signed_values, forwarded))
 }
 
 /// A wrapper for a session that has reached the output.

@@ -7,8 +7,8 @@ use alloc::string::String;
 
 pub(crate) use crate::{
     entities::{
-        Erasable, FullName, MaybeAttributableError, PartyGroup, RuntimeError, SenderError, SerdeAdapter, SpuriousError,
-        ThirdPartyError, Value,
+        Erasable, FullName, MaybeAttributableError, PartyGroup, RuntimeError, SenderError, SerdeAdapter, SignedValue,
+        SpuriousError, ThirdPartyError, Value,
     },
     traits::{SessionParameters, WireFormat},
 };

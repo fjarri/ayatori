@@ -12,16 +12,19 @@ use super::{session::SessionData, storage::Storage};
 use crate::{
     entities::{
         AnyTag, ComputedMappingTag, ComputedScalarTag, FullName, MappingTag, MaybeAttributableError, Message,
-        MessageId, ReceivedTag, RemoteSignedTag, RuntimeError, ScalarTag, SenderError, SentBCTag, SentDMTag,
-        SerdeAdapter, SessionId, SignedValue, SpuriousError, Value, VerificationError, VerifiedValue,
+        MessageId, ReceivedForwardTag, ReceivedTag, RemoteSignedTag, RuntimeError, ScalarTag, SenderError, SentBCTag,
+        SentDMTag, SerdeAdapter, SessionId, SignedValue, SpuriousError, Value, VerificationError, VerifiedForwardTag,
+        VerifiedValue,
     },
     flat_representation::{
-        Action, CollectAction, ComputeDeserializeElementAction, ComputeMappingElementAction, ComputeScalarAction,
-        ComputeSerializeAndSignElementAction, ComputeSerializeAndSignScalarAction, ForkOutputAction,
-        MergeScalarsAction, OnError, SendBCAction, SendDMAction,
+        Action, CheckForwardedAction, CollectAction, ComputeDeserializeElementAction, ComputeMappingElementAction,
+        ComputeScalarAction, ComputeSerializeAndSignElementAction, ComputeSerializeAndSignScalarAction,
+        DeserializeForwardedAction, FirstOfAction, ForkOutputAction, MergeScalarsAction, OnError, SendBCAction,
+        SendDMAction, TransposeForwardedAction,
     },
     traced_error::{Traceable, TraceableResult},
     traits::SessionParameters,
+    typed_graph::MakeCollected,
     typed_graph::{
         CallContext, Either, MappingFunction, NonAdversarialError, RngSource, ScalarFunction, Side,
         UnattributableFailure,
@@ -329,6 +332,217 @@ impl<SP: SessionParameters> DeserializeElementTask<SP> {
                 on_error: self.on_error,
             },
         }
+    }
+}
+
+/// Checks that `value` is an authentic message `original_label` sent by `sender` to `forwarder` in this session.
+///
+/// Used both when receiving forwarded messages (where a failure is blamed on the forwarder)
+/// and when verifying the forwarded values that are a part of the evidence.
+pub(crate) fn check_forwarded_value<SP: SessionParameters>(
+    value: &SignedValue<SP>,
+    sender: &SP::Verifier,
+    forwarder: &SP::Verifier,
+    original_label: &FullName,
+    session_id: &SessionId<SP>,
+) -> Result<(), String> {
+    if value.source() != sender {
+        return Err(format!(
+            "The value attributed to {sender:?} is signed by {:?}",
+            value.source()
+        ));
+    }
+    let metadata = value.metadata();
+    if metadata.full_name() != original_label {
+        return Err(format!(
+            "Expected a value `{original_label}`, got `{}`",
+            metadata.full_name()
+        ));
+    }
+    if metadata.destination() != Some(forwarder) {
+        return Err(format!(
+            "Expected a value sent to {forwarder:?}, got one sent to {:?}",
+            metadata.destination()
+        ));
+    }
+    if metadata.session_id() != session_id {
+        return Err("The value belongs to a different session".into());
+    }
+    if !value.is_signature_correct() {
+        return Err(format!("Invalid signature on the value from {sender:?}"));
+    }
+    Ok(())
+}
+
+/// The values forwarded by one party, keyed by the original sender.
+pub(crate) type ForwardedBundle<SP> = BTreeMap<<SP as SessionParameters>::Verifier, SignedValue<SP>>;
+
+#[derive_where::derive_where(Debug)]
+struct CheckForwardedTask<SP: SessionParameters> {
+    store_in: VerifiedForwardTag,
+    index: SP::Verifier,
+    value: Value,
+    original_label: FullName,
+    senders: BTreeSet<SP::Verifier>,
+    session_id: SessionId<SP>,
+    on_error: OnError,
+}
+
+impl<SP: SessionParameters> CheckForwardedTask<SP> {
+    fn new(context: &TaskContext<'_, SP>, action: CheckForwardedAction<SP>) -> Result<Self, RuntimeError> {
+        let value = context
+            .storage
+            .get_elem(&action.data.into(), &action.index)
+            .or_with_context(|| format!("Failed to get the argument for `{}` from storage", action.store_in))?;
+        Ok(Self {
+            store_in: action.store_in,
+            index: action.index,
+            value,
+            original_label: action.original_label,
+            senders: action.senders,
+            session_id: context.session_id.clone(),
+            on_error: action.on_error,
+        })
+    }
+
+    fn check(&self) -> Result<(), MaybeAttributableError<SenderError>> {
+        let bundle = self.value.downcast_ref::<ForwardedBundle<SP>>()?;
+        let keys = bundle.keys().cloned().collect::<BTreeSet<_>>();
+        if keys != self.senders {
+            return Err(SenderError::new(format!(
+                "Expected forwarded values from {:?}, got from {keys:?}",
+                self.senders
+            ))
+            .into());
+        }
+        for (sender, value) in bundle {
+            check_forwarded_value(value, sender, &self.index, &self.original_label, &self.session_id)
+                .map_err(SenderError::new)?;
+        }
+        Ok(())
+    }
+
+    fn execute(self) -> SessionUpdateEnum<SP> {
+        let store_in = MappingTag::VerifiedForward(self.store_in.clone());
+        match self.check() {
+            Ok(()) => SessionUpdateEnum::ComputedMappingElement {
+                store_in,
+                index: self.index,
+                result: self.value,
+            },
+            Err(MaybeAttributableError::Runtime(error)) => SessionUpdateEnum::RuntimeError(error),
+            Err(MaybeAttributableError::Attributable(error)) => SessionUpdateEnum::SenderError {
+                store_in,
+                guilty_party: self.index,
+                error,
+                on_error: self.on_error,
+            },
+        }
+    }
+}
+
+/// Extracts the values sent by `index` from the collected verified forwarded messages,
+/// keyed by the forwarder.
+fn transpose_forwarded<SP: SessionParameters>(
+    storage: &Storage<SP::Verifier>,
+    action: TransposeForwardedAction<SP>,
+) -> Result<SessionUpdateEnum<SP>, RuntimeError> {
+    let collected = storage
+        .get_scalar(&action.data)
+        .or_with_context(|| format!("Failed to get the argument for `{}` from storage", action.store_in))?;
+    let collected = collected
+        .downcast_ref::<BTreeMap<SP::Verifier, Value>>()
+        .or_with_context(|| format!("Failed to downcast the argument for `{}`", action.store_in))?;
+    let mut result = ForwardedBundle::<SP>::new();
+    for (forwarder, bundle) in collected {
+        let bundle = bundle
+            .downcast_ref::<ForwardedBundle<SP>>()
+            .or_with_context(|| format!("Failed to downcast a forwarded bundle for `{}`", action.store_in))?;
+        // Checked by `check-forwarded`, so this should not happen.
+        let value = bundle.get(&action.index).ok_or_else(|| {
+            RuntimeError::new(format!(
+                "Missing the value from {:?} forwarded by {forwarder:?} for `{}`",
+                action.index, action.store_in
+            ))
+        })?;
+        result.insert(forwarder.clone(), value.clone());
+    }
+    Ok(SessionUpdateEnum::ComputedMappingElement {
+        store_in: MappingTag::TransposedForward(action.store_in),
+        index: action.index,
+        result: Value::new(result),
+    })
+}
+
+#[derive_where::derive_where(Debug)]
+struct DeserializeForwardedTask<SP: SessionParameters> {
+    store_in: ReceivedForwardTag,
+    index: SP::Verifier,
+    value: Value,
+    serde_adapter: SerdeAdapter<SP::WireFormat>,
+    make: MakeCollected<SP>,
+    on_error: OnError,
+}
+
+impl<SP: SessionParameters> DeserializeForwardedTask<SP> {
+    fn new(context: &TaskContext<'_, SP>, action: DeserializeForwardedAction<SP>) -> Result<Self, RuntimeError> {
+        let value = context
+            .storage
+            .get_elem(&action.data.into(), &action.index)
+            .or_with_context(|| format!("Failed to get the argument for `{}` from storage", action.store_in))?;
+        Ok(Self {
+            store_in: action.store_in,
+            index: action.index,
+            value,
+            serde_adapter: action.serde_adapter,
+            make: action.make,
+            on_error: action.on_error,
+        })
+    }
+
+    fn deserialize(&self) -> Result<Value, MaybeAttributableError<SenderError>> {
+        let bundle = self.value.downcast_ref::<ForwardedBundle<SP>>()?;
+        let entries = bundle
+            .iter()
+            .map(|(forwarder, value)| {
+                let value = self
+                    .serde_adapter
+                    .deserialize(value.serialized_value())
+                    .map_err(|error| {
+                        SenderError::new(format!(
+                            "Failed to deserialize the value forwarded by {forwarder:?}: {error}"
+                        ))
+                    })?;
+                Ok((forwarder.clone(), value))
+            })
+            .collect::<Result<BTreeMap<_, _>, MaybeAttributableError<SenderError>>>()?;
+        Ok((self.make)(entries)?)
+    }
+
+    fn execute(self) -> SessionUpdateEnum<SP> {
+        let store_in = MappingTag::ReceivedForward(self.store_in.clone());
+        match self.deserialize() {
+            Ok(result) => SessionUpdateEnum::ComputedMappingElement {
+                store_in,
+                index: self.index,
+                result,
+            },
+            Err(MaybeAttributableError::Runtime(error)) => SessionUpdateEnum::RuntimeError(error),
+            Err(MaybeAttributableError::Attributable(error)) => SessionUpdateEnum::SenderError {
+                store_in,
+                guilty_party: self.index,
+                error,
+                on_error: self.on_error,
+            },
+        }
+    }
+}
+
+/// Marks a `first-of` node as available (it has no value of its own).
+fn first_of<SP: SessionParameters>(action: FirstOfAction) -> SessionUpdateEnum<SP> {
+    SessionUpdateEnum::ComputedScalar {
+        store_in: ScalarTag::FirstOf(action.store_in),
+        result: Value::new(()),
     }
 }
 
@@ -649,8 +863,11 @@ enum DeterministicTaskEnum<SP: SessionParameters> {
     ComputeElement(ComputeElementTask<SP>),
     Sign(SignTask<SP>),
     DeserializeElement(DeserializeElementTask<SP>),
+    CheckForwarded(CheckForwardedTask<SP>),
+    DeserializeForwarded(DeserializeForwardedTask<SP>),
     PreprocessMessage(PreprocessMessageTask<SP>),
-    /// The result is already known (a merge, a collect, or a fork output), and only has to be stored.
+    /// The result is already known (a merge, a collect, a fork output, a transpose, or a `first-of`),
+    /// and only has to be stored.
     Ready(SessionUpdateEnum<SP>),
 }
 
@@ -669,6 +886,8 @@ impl<SP: SessionParameters> DeterministicTask<SP> {
             DeterministicTaskEnum::ComputeElement(task) => task.execute(),
             DeterministicTaskEnum::Sign(task) => task.execute(),
             DeterministicTaskEnum::DeserializeElement(task) => task.execute(),
+            DeterministicTaskEnum::CheckForwarded(task) => task.execute(),
+            DeterministicTaskEnum::DeserializeForwarded(task) => task.execute(),
             DeterministicTaskEnum::PreprocessMessage(task) => task.execute(),
             DeterministicTaskEnum::Ready(update) => update,
         })
@@ -720,6 +939,14 @@ impl<SP: SessionParameters> Task<SP> {
             Action::SendDM(action) => return Ok(SendTask::from_send_dm_action(storage, action)?.into()),
             Action::Collect(action) => DeterministicTaskEnum::Ready(collect(storage, action)?),
             Action::MergeScalar(action) => DeterministicTaskEnum::Ready(merge(storage, action)?),
+            Action::CheckForwarded(action) => {
+                DeterministicTaskEnum::CheckForwarded(CheckForwardedTask::new(context, action)?)
+            }
+            Action::TransposeForwarded(action) => DeterministicTaskEnum::Ready(transpose_forwarded(storage, action)?),
+            Action::DeserializeForwarded(action) => {
+                DeterministicTaskEnum::DeserializeForwarded(DeserializeForwardedTask::new(context, action)?)
+            }
+            Action::FirstOf(action) => DeterministicTaskEnum::Ready(first_of(action)),
         };
         Ok(task.into())
     }

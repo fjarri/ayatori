@@ -255,32 +255,30 @@ A third party verifying the evidence of a provable failure needs only the sessio
 
 ## Forwarding
 
-<!-- TODO (#93): Not implemented yet; this section is a design sketch. -->
-
-The idea is that a `fwd` node is simply the `signed-remote(L)` node, i.e. the received values *before* they were stripped of signatures and metadata, so they can be sent on and verified by someone else.
+A `fwd` node is essentially the `signed-remote(L)` node, i.e. the received values *before* they were stripped of signatures and metadata, so they can be sent on and verified by someone else.
 
 `receive-forwardable(L_original)` expands to
 
 ```ignore
 signed-remote|L_original: prov[m] = receive-verified(L_original)
+received|L_original:      prov[m] = deserialize-and-check(signed-remote|L_original, is_direct=true)
 ```
 
 with the node wrapped in a marker type (to assert that it can only be used in `unpack-forwardable` or `send-forwarded`).
+The deserialization is always performed, even if the values are not used directly, since `send-forwarded` uses it as a precondition.
 
-`unpack-forwardable(fwd)`, correspondingly, expands to
+`unpack-forwardable(fwd)` simply gives access to `received|L_original`.
 
-```ignore
-received|L_original: prov[m] = deserialize-and-check(fwd, is_direct=true)
-```
-
-`send-forwarded(L_forwarded, fwd, P_senders, P_destinations)` collects the signed values from all of `P_senders` and broadcasts the collection:
+`send-forwarded(L_forwarded, fwd, P_senders, P_destinations)` waits until the values from all of `P_senders` are deserialized and checked,
+and then collects their *signed* versions and broadcasts the collection:
 
 ```ignore
-collected|signed-remote|L_original: opq[s] = collect(fwd, P_senders)
+collected|signed-remote|L_original: opq[s] = collect(signed-remote|L_original, P_senders)  // waits on received|L_original
 sent-bc|L_forwarded:                prov[sent] = send-broadcast-message(L_forwarded, collected|signed-remote|L_original, P_destinations)
 ```
 
 (the second line expands further, as described in [Sending messages](#sending-messages)).
+Waiting on the deserialized values ensures that an honest forwarder never forwards a malformed value: otherwise it would be blamed for it by `check-forwarded` below.
 Since `collect` keeps the full slot name of its argument, collecting `unpack-forwardable(fwd)` elsewhere produces `collected|received|L_original`, which does not clash with the slot above.
 
 `receive-forwarded(L_forwarded, L_original, P_senders, Q_forwarders)` expands to:
@@ -302,6 +300,16 @@ received-forward|L_forwarded:   prov[m]  = deserialize-and-check-forwarded(trans
 - `deserialize-and-check-forwarded` is an `mf-a` function similar to `deserialize-and-check` (with `is_direct=true`), but working with a map `forwarder -> signed value` instead of a single signed value.
   The result `m[c][b]` is "what `c` sent to `b`, as reported by `b`".
 
+In the API, `receive-forwarded` is split in two: [`ForwardedMessageIn::receive`](protocol_author_api::ForwardedMessageIn::receive) creates the first two nodes, which are shared,
+and [`ForwardedMessages::collect`](protocol_author_api::ForwardedMessages::collect) (or [`ForwardedMessages::collect_into`](protocol_author_api::ForwardedMessages::collect_into)) creates the last three,
+so the same forwarded messages can be collected with several quorums.
+The disambiguator is added to the names of the last three slots, e.g. `transposed-forward|L_forwarded, d`.
+
+The evidence for a failure of `deserialize-and-check-forwarded` for `c`, or of any provable function that depends on it, includes `transposed-forward|L_forwarded[c]`: the values signed by `c`, keyed by the forwarders.
+The verifier checks that they come from a quorum of `Q_forwarders`, and that each of them is signed by `c`, has the label `L_original`, the forwarder as the destination, and the right session ID.
+It does not need the forwarders' own messages (they are not to blame).
+
+`first-of(d1, d2)` has no expansion of its own: it is a `sent`-like slot that is filled (with an empty value) as soon as either of the two slots is filled.
 
 <!-- TODO: `DuplicateMessagesError` is created with the stored value's message ID in both `first` and `second` (`session.rs`, `try_add_verified_value`), so the user never learns the ID of the new message. -->
 

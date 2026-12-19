@@ -28,18 +28,18 @@ pub use constructors::{
     Merged, collect, collect_into, compute_fork_attributable, compute_fork_opaque, compute_fork_provable,
     compute_fork_public, compute_fork_unattributable, compute_mapping_attributable, compute_mapping_opaque,
     compute_mapping_provable, compute_mapping_public, compute_mapping_unattributable, compute_scalar_attributable,
-    compute_scalar_opaque, compute_scalar_provable, compute_scalar_public, compute_scalar_unattributable, merge,
-    merge_sent, public_input, secret_input, secret_rng,
+    compute_scalar_opaque, compute_scalar_provable, compute_scalar_public, compute_scalar_unattributable, first_of,
+    merge, merge_sent, public_input, secret_input, secret_rng,
 };
 pub use entities::{Either, NonAdversarialError, UnattributableFailure};
 pub use erased::ExtractArgs;
 pub use messages::{
     BroadcastMessageIn, BroadcastMessageOut, DirectMessageIn, DirectMessageOut, ForwardedMessageIn,
-    ForwardedMessageOut, MessageValue, broadcast_message, direct_message, forwarded_message,
+    ForwardedMessageOut, ForwardedMessages, MessageValue, broadcast_message, direct_message, forwarded_message,
 };
 // Used by the graph processing.
 pub(crate) use erased::{CallContext, MappingFunction, RngSource, ScalarFunction};
-pub(crate) use graph::{NodeKind, NodeRef, Shape, Side};
+pub(crate) use graph::{Label, NodeKind, NodeRef, Shape, Side};
 pub(crate) use traversal::{Edges, check_satisfiable, leaves_first, roots_first};
 pub(crate) use values::{MakeCollected, MakeMerged, make_sent_all};
 

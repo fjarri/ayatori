@@ -179,6 +179,12 @@ Like a mapping function, it does not name the senders it expects; that is inferr
   `a` depends on `l` and `b` depends on `r`, but when the fork takes the right path both `a` and `b` are computed, so `merge(a, b)` is not allowed.
   By the rules above, `a` requires nothing (`m` requires only what both `l` and `r` require), so it is rejected.
 
+- `first-of(d, d) -> sent`: available as soon as either of its two arguments (scalars or `sent` nodes) is available.
+  Unlike `merge`, the arguments do not have to be mutually exclusive: both may be computed, and which one came first depends on the order of events.
+  This is fine because the result carries no value and can only be used as a dependency, which affects *when* something is computed, but not *what*.
+  A typical use is a trigger that can be reached in two ways, e.g. "send `ready` when our own check has passed, or when enough other parties have sent their `ready`".
+  For the purposes of mutual exclusivity, `first-of` requires what both of its arguments require, like `merge`.
+
 The main use of fork and merge is the graph analogue of *error rounds*.
 Some failures cannot be attributed immediately: for example, a combined value turns out to be
 invalid, and any of the parties could be responsible. In that case the parties can exchange proofs
@@ -228,11 +234,23 @@ this is described in the next chapter):
 - `unpack-forwardable(fwd) -> m`: gives access to the received values, if we also want to use them
   ourselves. The result is the same as what `receive-direct-message(L)` would have returned.
 - `send-forwarded(L_forwarded, fwd, P_senders, P_destinations) -> sent`: sends the packaged messages from `P_senders` to every party in `P_destinations`.
-  Note that `P_senders` is not a set with a quorum; the forwards will not be sent until messages from all `P_senders` are collected.
-- `receive-forwarded(L_forwarded, L_original, P_senders, Q_forwarders) -> m`: receives messages labeled `L_forwarded` that were forwarded to us. The result is keyed by the *original sender*; each value is itself a map keyed by the *original destination* (the party that forwarded it to us). So `m[c][b]` is "what `c` sent to `b`, as reported by `b`".
+  Note that `P_senders` is not a set with a quorum; the forwards will not be sent until messages from all `P_senders` are received.
+  Only the messages that passed the checks of `unpack-forwardable` (that is, successfully deserialized) are forwarded,
+  so that an honest forwarder cannot be blamed for a malformed message it received.
+- `receive-forwarded(L_forwarded, L_original, P_senders, Q_forwarders) -> m`: receives messages labeled `L_forwarded` that were forwarded to us, and waits until they arrive from a quorum of `Q_forwarders`. The result is keyed by the *original sender*; each value is itself a map keyed by the *original destination* (the party that forwarded it to us). So `m[c][b]` is "what `c` sent to `b`, as reported by `b`".
   `P_senders` and `Q_forwarders` say which original senders and which forwarding parties we expect.
+  The same forwarded messages can be received several times with different `Q_forwarders` (e.g. to act on a smaller quorum first, and on a larger one later).
 
-<!-- TODO: example? -->
+Since every value in `m[c]` is signed by `c`, a failure of an `mf-a` function of `m` for `c` is provable, even though `m[c]` combines values received from different parties.
+For example, here is the core of a Bracha-style reliable broadcast of a value from `s`, sent in shards, one to each party, with `f` faulty parties out of `n`:
+
+```ignore
+sent_value  = send-direct-message(:value, shards, all_parties)   // only for s
+value       = receive-forwardable(:value)
+sent_echo   = send-forwarded(:echo, value, {s}, all_parties)
+echoes      = receive-forwarded(:echo, :value, {s}, (n - f) of all_parties)
+checked     = mf_check(echoes)   // fails for s if the shards it sent to different parties are inconsistent
+```
 
 <!-- TODO: forwarding broadcast messages (as opposed to direct ones) is not covered yet. -->
 
@@ -391,6 +409,11 @@ Note that this relies on the arguments being mutually exclusive.
 If both arguments could be computed and `merge` fired on whichever came first, the result would depend on the order in which the branches finish, just like the result of `collect` depends on the order in which messages arrive.
 It would then not be reproducible, and `merge` would have to follow the same rule as `collect` (`prov` becomes `opq`).
 With mutually exclusive arguments, which branch is taken is decided by the fork's inputs, so reproducibility is preserved.
+
+```ignore
+first-of(d1, d2) -> fail(weakest)[sent]
+```
+`first-of` has no value, so, like any `sent` node, it is always reproducible, and only the failure part of its arguments' classes matters: a failure on either path can affect when it becomes available.
 
 In the error-round example above, assuming `fork_check`, `sf_prove` and `sf_resolve` are infallible and `mf_verify` is `mf-a`, and `xs` is a collected `opq[s]`:
 

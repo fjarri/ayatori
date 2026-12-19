@@ -45,14 +45,15 @@ use alloc::{format, string::String, vec::Vec};
 
 use super::{
     args::{FnArgs, MappingFn, ScalarFn},
-    classes::{Att, Class, Collected, Opq, Prov, Pub, Unatt, Weakest},
+    classes::{Att, Class, Collected, Fail, Opq, Prov, Pub, Unatt, Weakest},
     entities::{
         Either, Erasable, MaybeAttributableError, NonAdversarialError, PartyGroup, RuntimeError, SenderError,
         SessionParameters, ThirdPartyError, UnattributableFailure, Value,
     },
     erased::{ExtractArgs, MappingFunction, ScalarFunction, erase_fork_fn, erase_mapping_fn, erase_scalar_fn},
     graph::{NodeKind, NodeRef, mutually_exclusive},
-    nodes::{Fork, Mapping, Node, Rng, Scalar, Sent},
+    nodes::{DependencyNode, Fork, Mapping, Node, Rng, Scalar, Sent},
+    sealed,
     values::{Collection, MakeCollected, MakeMerged, MergedValue, make_merged_sent},
 };
 
@@ -315,6 +316,33 @@ where
     C2: Class,
 {
     merge_impl(left.node.node.clone(), right.node.node.clone(), make_merged_sent).map(|node| Node::new(Sent { node }))
+}
+
+/// `first-of(d, d) -> sent`: available as soon as either of the two dependencies is available.
+///
+/// Unlike [`merge_sent`], the arguments do not have to be mutually exclusive: both can be computed,
+/// and the result does not tell which one was first. Since it carries no value, it can only be used
+/// as a dependency, so it does not matter for reproducibility.
+/// The class is the weakest of the failure parts of the arguments.
+///
+/// A typical use is a trigger that can be reached in two ways, e.g. "send `ready` when the check has passed,
+/// or when enough other parties have sent their `ready`".
+pub fn first_of<SP, C1, C2, M1, M2>(
+    left: &Node<C1, M1>,
+    right: &Node<C2, M2>,
+) -> Node<<C1::Output as Weakest<C2::Output>>::Output, Sent<SP>>
+where
+    SP: SessionParameters,
+    C1: Fail,
+    C2: Fail,
+    C1::Output: Weakest<C2::Output>,
+    M1: DependencyNode<SP>,
+    M2: DependencyNode<SP>,
+{
+    let left = sealed::DependencyNode::dependency_ref(&left.node);
+    let right = sealed::DependencyNode::dependency_ref(&right.node);
+    let name = format!("first-of|{}-or-{}", left.node().name, right.node().name);
+    Node::new(Sent::new(name, NodeKind::FirstOf { left, right }))
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

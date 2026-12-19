@@ -250,7 +250,7 @@
 //! The RNG example from the formalism, with every class annotated (compiles):
 //!
 //! ```
-//! use std::collections::{BTreeMap, BTreeSet};
+//! use std::collections::BTreeSet;
 //!
 //! use ayatori::protocol_author_api::{RuntimeError, SenderError, SessionParameters, ThresholdGroup};
 //! use ayatori::protocol_author_api::*;
@@ -321,8 +321,14 @@
 //!     let _: Node<Opq, _> = collect(&unpacked, &group);
 //!     let (fw_out, fw_in) = forwarded_message::<SP, u64>("f-echo");
 //!     let _: Node<Prov, Sent<SP>> = fw_out.send(&fwd, all_parties, all_parties);
-//!     let echoes: Node<Prov, Mapping<SP, BTreeMap<SP::Verifier, u64>>> = fw_in.receive("f", all_parties, &group);
-//!     let _: Node<Prov, _> = compute_mapping_provable("echo_check", &echoes, |_id, e| Ok(e.len()));
+//!     let echoes: ForwardedMessages<SP, u64> = fw_in.receive("f", all_parties);
+//!     let echoes_all: Node<Prov, Mapping<SP, Collection<SP, u64>>> = echoes.collect(&group);
+//!     let _: Node<Prov, Mapping<SP, Collection<SP, u64>>> = echoes.collect_into("some", &group);
+//!     let _: Node<Prov, _> = compute_mapping_provable("echo_check", &echoes_all, |_id, e| Ok(e.len()));
+//!
+//!     // `first-of` is available when either of its dependencies is, and only usable as a dependency.
+//!     let either: Node<Att, Sent<SP>> = first_of(&sent_c, &sent_shares);
+//!     let _: Node<Att, _> = compute_scalar_public("after", (), |()| Ok(1u64)).when(&either)?;
 //!     Ok(())
 //! }
 //! ```
