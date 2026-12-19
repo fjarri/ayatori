@@ -1,3 +1,11 @@
+//! Every party splits a random zero into shares and sends them to the other parties, encrypted with a DH key.
+//! The decrypted shares are checked against the public values `g^x` sent beforehand.
+//!
+//! A wrong share can be attributed to its sender, but not proven to a third party
+//! without revealing the receiver's secret DH key.
+//! Evidence with a secret reveal is not supported yet (see the TODO in the formalism chapter),
+//! so for now the failure is only attributable.
+
 use alloc::collections::{BTreeMap, BTreeSet};
 
 use ayatori::{protocol_author_api::*, signature::rand_core::TryRng};
@@ -32,293 +40,162 @@ fn modpow(x: u64, exp: u64) -> u64 {
 #[derive(Debug)]
 pub struct TestProtocol;
 
+fn random_value<SP: SessionParameters>(rng: &mut SP::Rng) -> Result<u64, NonAdversarialError> {
+    let value = rng
+        .try_next_u64()
+        .map_err(|_| RuntimeError::new("Failed to sample a random value"))?;
+    Ok(value % MODULUS)
+}
+
+/// Generates the shares of zero for all the parties (including ourselves).
 fn gen_secrets<SP: SessionParameters>(
-    rng: &mut SP::Rng,
-    args: &Args<SP>,
-) -> Result<BTreeMap<SP::Verifier, u64>, UnattributableError> {
-    let all_parties = args.get::<ThresholdGroup<SP::Verifier>>("all_parties")?;
-    let mut secrets = all_parties
-        .ids()
-        .iter()
-        .map(|id| (id.clone(), rng.try_next_u64().unwrap() % MODULUS))
-        .collect::<BTreeMap<_, _>>();
-    let total = secrets.values().sum::<u64>() % MODULUS;
-    let id = all_parties.ids().iter().next().unwrap();
-    *secrets.get_mut(id).unwrap() = modsub(secrets[id], total);
+    mut rng: SP::Rng,
+    all_parties: &BTreeSet<SP::Verifier>,
+) -> Result<BTreeMap<SP::Verifier, u64>, NonAdversarialError> {
+    let mut secrets = BTreeMap::new();
+    let mut total = 0;
+    for id in all_parties.iter().skip(1) {
+        let value = random_value::<SP>(&mut rng)?;
+        total = modadd(total, value);
+        secrets.insert(id.clone(), value);
+    }
+    let first = all_parties
+        .first()
+        .ok_or_else(|| RuntimeError::new("The party group is empty"))?;
+    secrets.insert(first.clone(), modsub(0, total));
     Ok(secrets)
 }
 
-fn splay_secrets<SP: SessionParameters>(id: &SP::Verifier, args: &Args<SP>) -> Result<u64, UnattributableError> {
-    let x_map = args.get::<BTreeMap<SP::Verifier, u64>>("x_map")?;
-    Ok(x_map[id])
+fn get<'a, K: Ord, V>(map: &'a BTreeMap<K, V>, key: &K) -> Result<&'a V, NonAdversarialError> {
+    map.get(key)
+        .ok_or_else(|| RuntimeError::new("Missing map entry").into())
 }
 
-fn gen_dh_secret<SP: SessionParameters>(
-    rng: &mut SP::Rng,
-    _id: &SP::Verifier,
-    _args: &Args<SP>,
-) -> Result<u64, UnattributableError> {
-    Ok(rng.try_next_u64().unwrap() % MODULUS)
-}
-
-fn gen_public<SP: SessionParameters>(_id: &SP::Verifier, args: &Args<SP>) -> Result<u64, UnattributableError> {
-    let x = args.get("x")?;
-    Ok(modpow(GENERATOR, *x))
-}
-
-fn gen_dh_public<SP: SessionParameters>(_id: &SP::Verifier, args: &Args<SP>) -> Result<u64, UnattributableError> {
-    let y = args.get("y")?;
-    Ok(modpow(GENERATOR, *y))
-}
-
-fn encrypt_secret<SP: SessionParameters>(_id: &SP::Verifier, args: &Args<SP>) -> Result<u64, UnattributableError> {
-    let x = args.get::<u64>("x")?;
-    let y = args.get("y")?;
-    let y_cap = args.get("Y")?;
-    Ok(modadd(*x, modpow(*y_cap, *y)))
-}
-
-fn decrypt_secret<SP: SessionParameters>(_id: &SP::Verifier, args: &Args<SP>) -> Result<u64, UnattributableError> {
-    let c_cap = args.get::<u64>("C")?;
-    let y = args.get("y")?;
-    let y_cap = args.get("Y")?;
-    Ok(modsub(*c_cap, modpow(*y_cap, *y)))
-}
-
-fn verify_secret<SP: SessionParameters>(
-    _id: &SP::Verifier,
-    args: &Args<SP>,
-) -> Result<(), MaybeAttributableError<SenderErrorWithReveal<SP>>> {
-    let y = args.get::<u64>("y")?;
-    let x_dec = args.get::<u64>("x_dec")?;
-    let x_cap = args.get::<u64>("X")?;
-    if *x_cap != modpow(GENERATOR, *x_dec) {
-        return Err(SenderErrorWithReveal::new("For the decrypted x: g^x != X", *y)?.into());
-    }
-    Ok(())
-}
-
-fn verify_evidence<SP: SessionParameters>(
-    _id: &SP::Verifier,
-    args: &Args<SP>,
-    associated_data: &AssociatedData<SP>,
-) -> Result<EvidenceVerdict, RuntimeError> {
-    let y = associated_data.extract::<u64>()?; // our secret
-    let x_cap = args.get::<u64>("X")?;
-    let y_cap_remote = args.get::<u64>("Y_remote")?;
-    let y_cap_local = args.get::<u64>("Y")?;
-
-    let c_cap = args.get::<u64>("C")?;
-
-    if modpow(GENERATOR, y) != *y_cap_local {
-        return Ok(EvidenceVerdict::invalid("check 1 failed"));
-    }
-
-    if *x_cap == modpow(GENERATOR, modsub(*c_cap, modpow(*y_cap_remote, y))) {
-        return Ok(EvidenceVerdict::invalid("check 2 failed"));
-    }
-
-    Ok(EvidenceVerdict::valid())
-}
-
-fn gen_output<SP: SessionParameters>(args: &Args<SP>) -> Result<BTreeMap<SP::Verifier, u64>, UnattributableError> {
-    let xs = args.get_map::<u64>("x")?;
-    Ok(xs.iter().map(|(k, v)| ((*k).clone(), **v)).collect())
-}
-
-impl<SP: SessionParameters> ExecutableProtocol<SP> for TestProtocol {
-    type PrivateData = ();
+impl<SP: SessionParameters> Protocol<SP> for TestProtocol {
+    type Class = Att;
     type SharedData = ThresholdGroup<SP::Verifier>;
+    type PrivateData = ();
     type Output = BTreeMap<SP::Verifier, u64>;
-
-    fn make_private_inputs(_private_data: &Self::PrivateData) -> PrivateInputs {
-        PrivateInputs::new()
-    }
-
-    fn make_public_inputs(_shared_data: &Self::SharedData) -> PublicInputs {
-        PublicInputs::new()
-    }
-
-    fn make_build_data(shared_data: &Self::SharedData) -> Self::BuildData {
-        shared_data.clone()
-    }
 
     fn all_participants(shared_data: &Self::SharedData) -> BTreeSet<SP::Verifier> {
         shared_data.ids().clone()
     }
-}
 
-impl<SP: SessionParameters> ComposableProtocol<SP> for TestProtocol {
-    type OutputNode = Node<ComputeScalar<SP>>;
-    type BuildData = ThresholdGroup<SP::Verifier>;
-
-    fn signature() -> ProtocolSignature {
-        ProtocolSignature::new()
+    fn make_secret_inputs(_private_data: &Self::PrivateData) -> SecretInputs {
+        SecretInputs::new()
     }
 
     fn build(
-        _party_build_data: &PartyBuildData<SP>,
-        build_data: &Self::BuildData,
-        _inputs: ArgNodes<SP>,
-    ) -> Result<Self::OutputNode, RuntimeError> {
-        let (message_x_out, message_x_in) = direct_message::<_, u64>("X");
-        let (message_y_out, message_y_in) = direct_message::<_, u64>("Y");
-        let (message_c_out, message_c_in) = direct_message::<_, u64>("C");
-        let all_parties = build_data;
+        _context: &BuildContext<SP>,
+        shared_data: &Self::SharedData,
+    ) -> Result<Node<Att, Scalar<SP, Self::Output>>, RuntimeError> {
+        let party_group = shared_data;
+        let all_parties = party_group.ids().clone();
 
-        let all_parties_const = constant("all_parties", all_parties.clone());
-        let my_x_map = compute_scalar_with_rng("x_map", gen_secrets, &[("all_parties", (&all_parties_const).into())]); // {x_i,[]}
-        let my_x = compute_mapping("x", splay_secrets, &[("x_map", (&my_x_map).into())]); // x_i,[]
-        let my_y = compute_mapping_with_rng("y", gen_dh_secret, &[]); // y_i,[]
+        let (message_x_out, message_x_in) = direct_message::<SP, u64>("X");
+        let (message_y_out, message_y_in) = direct_message::<SP, u64>("Y");
+        let (message_c_out, message_c_in) = direct_message::<SP, u64>("C");
 
-        let my_x_cap = compute_mapping("X", gen_public, &[("x", (&my_x).into())]); // X_i,[]
-        let my_y_cap = compute_mapping("Y", gen_dh_public, &[("y", (&my_y).into())]); // Y_i,[]
+        let rng = secret_rng::<SP>();
 
-        let x_cap_sent = message_x_out.send(&my_x_cap);
-        let y_cap_sent = message_y_out.send(&my_y_cap);
+        // {x_i,[]}
+        let my_x_map = compute_scalar_opaque("x_map", &rng, move |rng| gen_secrets::<SP>(rng, &all_parties));
+        // x_i,[]
+        let my_x = compute_mapping_opaque("x", &my_x_map, |id, x_map| Ok(*get(x_map, id)?));
+        // y_i,[]
+        let my_y = compute_mapping_opaque("y", &rng, |_id, mut rng| random_value::<SP>(&mut rng));
+
+        // X_i,[]
+        let my_x_cap = compute_mapping_opaque("X", &my_x, |_id, x| Ok(modpow(GENERATOR, *x)));
+        // Y_i,[]
+        let my_y_cap = compute_mapping_opaque("Y", &my_y, |_id, y| Ok(modpow(GENERATOR, *y)));
+
+        let x_cap_sent = message_x_out.send(&my_x_cap, party_group.ids());
+        let y_cap_sent = message_y_out.send(&my_y_cap, party_group.ids());
 
         let x_cap = message_x_in.receive(); // X_j,[]
         let y_cap = message_y_in.receive(); // Y_j,[]
 
-        let (message_y_echo_out, message_y_echo_in) = direct_message::<_, u64>("Y_echo");
-        let y_echo_sent = message_y_echo_out.send(&y_cap);
-        let y_echo = message_y_echo_in.receive(); // Y_i,[]
+        // for j: C_i,j = x_i,j + Y_j,i^(y_i,j)
+        let my_c_cap = compute_mapping_opaque("C", (&my_x, &my_y, &y_cap), |_id, (x, y, y_cap)| {
+            Ok(modadd(*x, modpow(*y_cap, *y)))
+        });
+        let c_cap_sent = message_c_out.send(&my_c_cap, party_group.ids());
 
-        // for j: C_j,i = x_i,j + Y_j,i^(y_i,j)
-        let my_c_cap = compute_mapping(
-            "C",
-            encrypt_secret,
-            &[("x", (&my_x).into()), ("y", (&my_y).into()), ("Y", (&y_cap).into())],
-        );
-        let c_cap_sent = message_c_out.send(&my_c_cap);
+        let c_cap = message_c_in.receive(); // C_j,i
+        // x_j,i = C_j,i - Y_j,i^(y_i,j)
+        let x_decrypted = compute_mapping_opaque("x_dec", (&c_cap, &my_y, &y_cap), |_id, (c_cap, y, y_cap)| {
+            Ok(modsub(*c_cap, modpow(*y_cap, *y)))
+        });
 
-        let c_cap = message_c_in.receive(); // C_i,[]
-        let x_decrypted = compute_mapping(
-            "x_dec",
-            decrypt_secret,
-            &[("C", (&c_cap).into()), ("y", (&my_y).into()), ("Y", (&y_cap).into())],
-        );
-        let x_verified = compute_mapping_sender_fallible_with_reveal(
-            "x_dec_correct",
-            verify_secret,
-            &[
-                ("y", (&my_y).into()),            // y_i,j
-                ("x_dec", (&x_decrypted).into()), // x_j,i
-                ("X", (&x_cap).into()),           // X_j,[] (we only need X_j,i)
-            ],
-            verify_evidence,
-            &[
-                ("X", (&x_cap).into()),        // S_j(X_j,i)
-                ("C", (&c_cap).into()),        // S_j(C_i,j)
-                ("Y_remote", (&y_cap).into()), // S_j(Y_j,[])
-                // In a real protocol this need to be verified separately on reception
-                // (that is, compared to our stored `Y`),
-                // and the result made a dependency of the node that decrypts `x`.
-                // But for this test it does not matter.
-                ("Y", (&y_echo).into()), // S_j(Y_i,j) (echoed back to us)
-            ],
-        )
-        .with_dependency(send_all(&x_cap_sent, all_parties.ids()))
-        .with_dependency(send_all(&y_cap_sent, all_parties.ids()))
-        .with_dependency(send_all(&y_echo_sent, all_parties.ids()))
-        .with_dependency(send_all(&c_cap_sent, all_parties.ids()));
+        // The check uses our secret `y_i,j`, so the failure is attributable, but not provable.
+        let x_verified =
+            compute_mapping_attributable("x_dec_correct", (&x_decrypted, &x_cap), |_id, (x_dec, x_cap)| {
+                if *x_cap == modpow(GENERATOR, *x_dec) {
+                    Ok(())
+                } else {
+                    Err(SenderError::new("For the decrypted x: g^x != X").into())
+                }
+            })
+            .when(&x_cap_sent)?
+            .when(&y_cap_sent)?
+            .when(&c_cap_sent)?;
 
-        Ok(compute_scalar(
-            "output",
-            gen_output,
-            &[("x", (&collect(&x_decrypted, all_parties)).into())],
-        )
-        .with_dependency(collect(&x_verified, all_parties)))
+        let all_x_decrypted = collect(&x_decrypted, party_group);
+        let all_x_verified = collect(&x_verified, party_group);
+
+        compute_scalar_opaque("output", &all_x_decrypted, |xs| {
+            Ok(xs.iter().map(|(id, x)| (id.clone(), *x)).collect::<BTreeMap<_, _>>())
+        })
+        .when(&all_x_verified)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec::Vec;
+    use alloc::{collections::BTreeMap, vec, vec::Vec};
 
-    use rand_chacha::ChaCha8Rng;
-
-    use ayatori::{
-        dev::{BinaryFormat, Replacement, TestSessionParams, TestSigner, run_sessions_sync},
-        protocol_author_api::Args,
-        protocol_user_api::*,
-        signature::{Keypair, rand_core::SeedableRng},
-    };
+    use ayatori::dev::Replacement;
 
     use super::{TestProtocol, modadd};
-
-    type SP = TestSessionParams<BinaryFormat, ChaCha8Rng>;
-    type S = Session<SP, TestProtocol>;
+    use crate::common::{ids, party_group, run_sessions};
 
     #[test]
     fn happy_path() {
-        let signers = (1..4).map(TestSigner::new).collect::<Vec<_>>();
-        let ids = signers.iter().map(Keypair::verifying_key).collect::<Vec<_>>();
-        let party_group = ThresholdGroup::new(&ids.iter().cloned().collect());
+        let ids = ids();
+        let reports = run_sessions::<TestProtocol>(&party_group(), |_idx| (), &BTreeMap::new());
 
-        let mut rng = ChaCha8Rng::seed_from_u64(123);
-        let session_id = SessionId::random(&mut rng).unwrap();
+        let x1 = reports[&ids[0]].success_ref().unwrap();
+        let x2 = reports[&ids[1]].success_ref().unwrap();
+        let x3 = reports[&ids[2]].success_ref().unwrap();
 
-        let sessions = signers
-            .into_iter()
-            .map(|signer| S::new(session_id.clone(), signer, &(), &party_group).unwrap())
-            .collect::<Vec<_>>();
-        let results = run_sessions_sync(&mut rng, sessions).unwrap();
-
-        let x1 = results.reports[&ids[0]].success_ref().unwrap();
-        let x2 = results.reports[&ids[1]].success_ref().unwrap();
-        let x3 = results.reports[&ids[2]].success_ref().unwrap();
-
-        assert_eq!(modadd(modadd(x1[&ids[0]], x2[&ids[0]]), x3[&ids[0]]), 0);
-        assert_eq!(modadd(modadd(x1[&ids[1]], x2[&ids[1]]), x3[&ids[1]]), 0);
-        assert_eq!(modadd(modadd(x1[&ids[2]], x2[&ids[2]]), x3[&ids[2]]), 0);
+        // The shares generated by every party sum to zero.
+        for id in &ids {
+            assert_eq!(modadd(modadd(x1[id], x2[id]), x3[id]), 0);
+        }
     }
 
     #[test]
-    fn provable_error() {
-        let signers = (1..4).map(TestSigner::new).collect::<Vec<_>>();
-        let ids = signers.iter().map(Keypair::verifying_key).collect::<Vec<_>>();
-        let party_group = ThresholdGroup::new(&ids.iter().cloned().collect());
+    fn attributable_error() {
+        let ids = ids();
 
-        let mut rng = ChaCha8Rng::seed_from_u64(123);
-        let session_id = SessionId::random(&mut rng).unwrap();
+        // The first party sends a wrong encrypted share to the second party.
+        let id1 = ids[1];
+        let replacement =
+            Replacement::compute_mapping(&["C"], move |id, value: &u64| Ok(if id == &id1 { 0 } else { *value }))
+                .unwrap();
+        let reports =
+            run_sessions::<TestProtocol>(&party_group(), |_idx| (), &BTreeMap::from([(0, vec![replacement])]));
 
-        let sessions = signers
-            .into_iter()
-            .enumerate()
-            .map(|(idx, signer)| {
-                if idx == 0 {
-                    let id1 = ids[1];
-                    let replacement = Replacement::<SP>::compute_mapping(
-                        &["C"],
-                        move |orig_value: &u64, id, _args: &Args<SP>| {
-                            if id == &id1 { Ok(0) } else { Ok(*orig_value) }
-                        },
-                    )
-                    .unwrap();
-                    S::new_with_replacements(session_id.clone(), signer, &(), &party_group, &[&replacement]).unwrap()
-                } else {
-                    S::new(session_id.clone(), signer, &(), &party_group).unwrap()
-                }
-            })
-            .collect::<Vec<_>>();
-        let results = run_sessions_sync(&mut rng, sessions).unwrap();
+        assert!(reports[&ids[0]].success_ref().is_some());
+        assert!(reports[&ids[0]].attributable_errors.is_empty());
 
-        assert!(results.reports[&ids[0]].success_ref().is_some());
-        assert!(results.reports[&ids[0]].provable_errors.is_empty());
+        let report = &reports[&ids[1]];
+        assert!(report.success_ref().is_none());
+        assert!(report.provable_errors.is_empty());
+        assert_eq!(report.attributable_errors.keys().collect::<Vec<_>>(), [&ids[0]]);
 
-        assert!(matches!(
-            results.reports[&ids[1]].outcome,
-            SessionOutcome::Unfinishable(..)
-        ));
-        assert!(results.reports[&ids[1]].provable_errors.contains_key(&ids[0]));
-        assert!(
-            results.reports[&ids[1]].provable_errors[&ids[0]]
-                .verify(&party_group)
-                .is_ok()
-        );
-
-        assert!(results.reports[&ids[2]].success_ref().is_some());
-        assert!(results.reports[&ids[2]].provable_errors.is_empty());
+        assert!(reports[&ids[2]].success_ref().is_some());
+        assert!(reports[&ids[2]].attributable_errors.is_empty());
     }
 }

@@ -1,7 +1,7 @@
 # Running a protocol
 
 `ayatori` is a sans-IO library, which means the public API leaves the decisions about synchronous/concurrent execution, and about specific transport and concurrency libraries to the user.
-Given an [`ExecutableProtocol`](protocol_user_api::ExecutableProtocol) and its public and private data, the user is supposed to create a [`Session`](protocol_user_api::Session) object.
+Given a [`Protocol`](protocol_user_api::Protocol) and its public and private data, the user is supposed to create a [`Session`](protocol_user_api::Session) object.
 The object then consumes incoming [`Message`](protocol_user_api::Message) objects from other nodes and emits [`Task`](protocol_user_api::Task) objects.
 The user runs the encapsulated operation and gives the update back to the session.
 This repeats until the session emits a finalization task, or is terminated by the user (e.g. when some timeout expires).
@@ -20,7 +20,8 @@ Even though we are returning a `Result`, we are omitting all the error processin
 Refer to the documentation of specific errors for the details about how are they supposed to be handled.
 We are also required to take in a cancellation token, which we will use in the body of the function, but it is not essential to the example.
 
-The rest of the parameters we do need: an RNG, a queue for outgoing messages (`tx`), and a queue for incoming messages (`rx`), and the session we are executing (mutable).
+The rest of the parameters we do need: a queue for outgoing messages (`tx`), a queue for incoming messages (`rx`), and the session we are executing (mutable).
+Note that we do not need an RNG: the session receives one on creation and derives a separate RNG for every computation or signature that needs it, so every task is self-contained (see [Randomness](inner_workings.md#randomness)).
 
 The result is a [`SessionReport`](protocol_user_api::SessionReport) object containing the actual outcome, and the attributable and provable errors registered along the way.
 
@@ -48,14 +49,9 @@ Depending on the task, we need to perform certain actions.
 ```rust,ignore
 {{#include ../../book-examples/src/session_runner.rs:task_deterministic}}
 ```
-A deterministic task is something that does not require passing on an RNG.
-Note that it can be offloaded to another `tokio` task, or a thread pool.
-
-```rust,ignore
-{{#include ../../book-examples/src/session_runner.rs:task_randomized}}
-```
-This is similar to the computation task above, but this one takes an RNG.
-We extract these tasks to their own variant because offloading such tasks to another threads requires forking an RNG, and it is not trivial.
+A deterministic task is a computation (a user-defined function, verifying and deserializing an incoming message, or signing an outgoing one).
+It is called deterministic because all the randomness it needs is already contained in it, so executing it twice gives the same result.
+Since it does not borrow anything from the session, it can be offloaded to another `tokio` task, or a thread pool (see [`tokio::par_run_session`](protocol_user_api::tokio::par_run_session) for an example).
 
 ```rust,ignore
 {{#include ../../book-examples/src/session_runner.rs:task_send}}
@@ -116,7 +112,7 @@ Again, we are receiving not a [`Message`](protocol_user_api::Message) itself, bu
 
 The intended process with message IDs is the following.
 When receiving a [`Message`](protocol_user_api::Message), the user generates a random [`MessageId`](protocol_user_api::MessageId) and associates it with the transport address of the sender.
-The message ID is passed to the session along with the message itself via [`Session::add_message`](protocol_user_api::Session::add_message).
+The message ID is passed to the session along with the message itself, wrapped in a [`SessionUpdate::add_message`](protocol_user_api::SessionUpdate::add_message) update.
 If some error happens that cannot be attributed to a party, but can be attributed to the message itself (in the simplest case, a malformed message), the message ID is reported in the error.
 In other words, the error is escalated to the user, for them to deal with according to the context.
 If they maintain a mapping of transport addresses to party IDs, they can ban the offending party.

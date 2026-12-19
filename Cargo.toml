@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["ayatori"]
+members = ["ayatori", "book-examples", "integration-tests"]
 # Temporarily removed while the internals are switched to the new graph API:
-# "ayatori-rbc", "book-examples", "integration-tests"
+# "ayatori-rbc"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
