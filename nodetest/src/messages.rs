@@ -19,7 +19,8 @@ use crate::{
     classes::{Fail, Prov},
     constructors::Collection,
     entities::{Erasable, PartyGroup, SessionParameters},
-    nodes::{Forwardable, Label, Mapping, Node, NodeKind, Scalar, Sent},
+    graph::{Label, NodeKind},
+    nodes::{Forwardable, Mapping, Node, Scalar, Sent},
 };
 
 /// A type that can be sent in a message.

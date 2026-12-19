@@ -10,8 +10,19 @@
 //!     compute_scalar_provable("pv_dep", x, |x| Ok(*x))
 //! }
 //!
+//! // A generic helper wrapping a constructor: the function type is spelled with `ExtractArgs::Refs`.
+//! fn helper<SP, A, F>(name: &str, args: A, function: F) -> Node<Prov, Scalar<SP, u64>>
+//! where
+//!     SP: SessionParameters,
+//!     A: FnArgs<SP, ScalarFn, Prov>,
+//!     F: 'static + Send + Sync + for<'a> Fn(<A::Types as ExtractArgs<SP>>::Refs<'a>) -> Result<u64, NonAdversarialError>,
+//! {
+//!     compute_scalar_provable(name, args, function)
+//! }
+//!
 //! fn graph<SP: SessionParameters>() -> Result<(), RuntimeError> {
 //!     let x = public_input::<SP, u64>("x");
+//!     let _ = helper("helper", (&x, &x), |(a, b)| Ok(*a + *b));
 //!     let i = compute_scalar_public("i", &x, |x| Ok(*x));
 //!     let a = compute_scalar_attributable("a", (&x, &i), |(x, i)| Ok(*x + *i));
 //!     let u = compute_scalar_unattributable("u", (&x, &a), |(x, a)| Ok(*x + *a));
@@ -155,7 +166,20 @@
 //! struct Laundered<SP: SessionParameters>(Node<Unatt, Scalar<SP, u64>>);
 //!
 //! impl<SP: SessionParameters> FnArg<SP, ScalarFn, Pub> for Laundered<SP> {
-//!     type Extract = ByRef<u64>;
+//!     type Extract = <Node<Pub, Scalar<SP, u64>> as FnArg<SP, ScalarFn, Pub>>::Extract;
+//! }
+//! ```
+//!
+//! Implementing `ExtractArgs`:
+//!
+//! ```compile_fail
+//! use ayatori::protocol_author_api::SessionParameters;
+//! use nodetest::*;
+//!
+//! struct Mine;
+//!
+//! impl<SP: SessionParameters> ExtractArgs<SP> for Mine {
+//!     type Refs<'a> = &'a u64;
 //! }
 //! ```
 //!

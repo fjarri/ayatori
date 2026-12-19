@@ -83,13 +83,13 @@ fn collected_slot_names() {
 #[test]
 #[should_panic(expected = "arguments of unexpected shapes")]
 fn wrong_argument_shape_is_caught() {
-    use crate::nodes::{NodeKind, NodeRef};
+    use crate::graph::{Label, NodeKind, NodeRef};
 
     let m = compute_mapping_public::<SP, _, _, _>("m", (), |_id, ()| Ok(1u64));
     let _ = NodeRef::new(
         "c",
         NodeKind::SendBroadcast {
-            label: crate::nodes::Label::new::<u64>("c"),
+            label: Label::new::<u64>("c"),
             arg: m.node.node,
             destinations: BTreeSet::new(),
         },

@@ -10,18 +10,21 @@
 
 extern crate alloc;
 
+mod args;
 mod classes;
 #[doc(hidden)]
 pub mod compile_checks;
 mod constructors;
 mod entities;
-mod functions;
+mod erased;
+mod graph;
 mod messages;
 mod nodes;
 mod sealed;
 #[cfg(test)]
 mod tests;
 
+pub use args::{FnArg, FnArgs, MappingFn, ScalarFn};
 pub use classes::{Att, Class, Collected, Fail, Opq, Prov, Pub, Unatt, WeakensTo, Weakest, WithDependency};
 pub use constructors::{
     Collection, Merged, collect, collect_into, compute_fork_attributable, compute_fork_opaque, compute_fork_provable,
@@ -31,7 +34,7 @@ pub use constructors::{
     merge_sent, public_input, secret_input, secret_rng,
 };
 pub use entities::{Either, NonAdversarialError, SessionParameters, UnattributableFailure};
-pub use functions::{ByRef, ExtractArg, ExtractArgs, FnArg, FnArgs, FnKind, FreshRng, MappingFn, ScalarFn};
+pub use erased::ExtractArgs;
 pub use messages::{
     BroadcastMessageIn, BroadcastMessageOut, DirectMessageIn, DirectMessageOut, ForwardedMessageIn,
     ForwardedMessageOut, MessageValue, broadcast_message, direct_message, forwarded_message,

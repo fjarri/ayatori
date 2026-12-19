@@ -4,12 +4,15 @@
 //! so they cannot be named, and therefore not implemented, outside of this crate.
 //! They also carry the methods that expose crate-private types, so that those types
 //! do not appear in the public API.
+//!
+//! The sealed supertraits of the argument extraction traits live in `erased::sealed` instead,
+//! so that `erased` does not depend on anything but `entities`.
 
 use alloc::vec::Vec;
 
 use crate::{
     entities::{RuntimeError, SessionParameters},
-    nodes::NodeRef,
+    graph::NodeRef,
 };
 
 pub trait Class {}
@@ -23,10 +26,6 @@ pub trait Fail {}
 pub trait Collected {}
 
 pub trait Weakest<O> {}
-
-pub trait Mergeable<SP: SessionParameters, Other> {
-    fn merge_ref(&self) -> NodeRef<SP>;
-}
 
 pub trait FnKind {}
 
