@@ -5,8 +5,7 @@ Everything that `ayatori` can do automatically is hidden, and what remains is a 
 
 The chapter has two goals:
 
-1. Give a minimal vocabulary for describing protocols, which maps one-to-one onto the Rust types
-   the protocol writer works with.
+1. Give a minimal vocabulary for describing protocols, which maps one-to-one onto the Rust types the protocol writer works with.
 2. Define precisely what it means for a protocol's errors to be *attributable* or *provable*, in a way that can be checked mechanically. The intention is to enforce these properties with the type system (see [Enforcing guarantees with types](#enforcing-guarantees-with-types)).
 
 Throughout this chapter we stay in the "mathematical domain": functions are computed exactly as written, and the only reason they can fail is the data they receive.
@@ -31,7 +30,7 @@ A real protocol execution involves a lot of machinery that a protocol writer doe
 - **Protection from DoS or replay attacks.** This is also handled by the library itself.
 - **Party identities.** Internally a party is identified by its verifying key; since signatures are hidden, here a party ID is just an opaque unique identifier.
 
-What remains are two kinds of nodes (scalars and mappings), a helper type for forwarding messages, a handful of built-in functions, and the user's own functions.
+What remains are two main kinds of nodes (scalars and mappings), along with some helper ones, a handful of built-in functions, and the user's own functions.
 
 ### Assumption: messages arrive and are authentic
 
@@ -74,7 +73,7 @@ Things to note:
 Each node of the graph has a **type**, and (except for the leaves) a function that computes the node's value from the values of other nodes or some other operation (like sending or receiving messages).
 The protocol graph is a DAG with a single output node.
 
-There are only four node types:
+There are the following node types:
 
 - **`s` (scalar)**: a single value. The value is opaque to `ayatori`: it can be a number,
   a struct, or even a collection, but the framework never looks inside.
