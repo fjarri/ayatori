@@ -11,8 +11,7 @@ use super::{
     actions::Action,
     rules::{CollectRule, EvidenceSource, MappingRule, OnError, ScalarRule, SendBCRule, SendDMRule},
 };
-#[cfg(feature = "dev")]
-use crate::typed_graph::ScalarFunction;
+
 use crate::{
     entities::{
         AnyTag, CollectedTag, ComputedMappingTag, ComputedScalarTag, FirstOfTag, FullName, LocalSignedBCTag,
@@ -20,12 +19,15 @@ use crate::{
         ScalarArgumentTag, ScalarTag, SignedValue, ThresholdGroup, TransposedForwardTag, Value, VerifiedForwardTag,
         VerifiedValue,
     },
-    traits::SessionParameters,
-    typed_graph::{
+    graph_representation::{
         Edges, Label, MappingFunction, NodeKind, NodeRef, Shape, check_satisfiable, leaves_first, make_sent_all,
         roots_first,
     },
+    traits::SessionParameters,
 };
+
+#[cfg(feature = "dev")]
+use crate::graph_representation::ScalarFunction;
 
 /// The forwarded label, the original label, and the original senders.
 type ForwardedLabels<'a, SP> = (

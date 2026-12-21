@@ -21,8 +21,8 @@ use crate::{
         MappingTag, MergedScalarTag, PartyGroup, ReceivedForwardTag, ReceivedTag, RemoteSignedTag, ScalarTag,
         SentBCTag, SentDMTag, SerdeAdapter, TransposedForwardTag, VerifiedForwardTag,
     },
+    graph_representation::{MakeCollected, MakeMerged, MappingFunction, ScalarFunction, Side},
     traits::SessionParameters,
-    typed_graph::{MakeCollected, MakeMerged, MappingFunction, ScalarFunction, Side},
 };
 
 /// A part of the evidence for a provable failure.

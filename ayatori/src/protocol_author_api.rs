@@ -8,9 +8,9 @@ pub use crate::{
         Erasable, EvidenceVerdict, FullName, MaybeAttributableError, PartyGroup, RuntimeError, SenderError, SessionId,
         SpuriousError, ThirdPartyError, ThresholdGroup,
     },
+    graph_representation::*,
     traits::{
         AttributableProtocol, BuildContext, PartyId, Protocol, ProvableProtocol, SecretInputs, SessionParameters,
         UnattributableProtocol, WireFormat,
     },
-    typed_graph::*,
 };

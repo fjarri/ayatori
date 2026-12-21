@@ -1,7 +1,7 @@
 //! The flat representation of a protocol graph: a set of rules, each producing an action
 //! (a computation, a message to send etc) when its conditions are satisfied.
 //!
-//! Built from the type-erased graph of [`typed_graph`](crate::typed_graph),
+//! Built from the type-erased graph of [`graph_representation`](crate::graph_representation),
 //! expanding the user-facing nodes into the internal ones described in `book/src/inner_workings.md`.
 
 mod actions;

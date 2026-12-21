@@ -7,9 +7,9 @@ extern crate alloc;
 mod entities;
 mod execution;
 mod flat_representation;
+mod graph_representation;
 mod traced_error;
 mod traits;
-mod typed_graph;
 
 pub mod protocol_author_api;
 pub mod protocol_user_api;

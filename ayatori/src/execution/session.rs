@@ -26,9 +26,9 @@ use crate::{
         SignedValue, SpuriousError, Value, VerifiedValue,
     },
     flat_representation::{EvidenceSource, OnError, Ruleset, RulesetStateChange},
+    graph_representation::{NodeRef, RngSource},
     traced_error::{Traceable, TraceableResult},
     traits::{BuildContext, Protocol, SessionParameters},
-    typed_graph::{NodeRef, RngSource},
 };
 
 #[derive_where::derive_where(Debug)]

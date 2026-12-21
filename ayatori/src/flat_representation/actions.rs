@@ -7,8 +7,8 @@ use crate::{
         MappingTag, MergedScalarTag, ReceivedForwardTag, ReceivedTag, RemoteSignedTag, ScalarTag, SentBCTag, SentDMTag,
         SerdeAdapter, TransposedForwardTag, VerifiedForwardTag,
     },
+    graph_representation::{MakeCollected, MakeMerged, MappingFunction, ScalarFunction, Side},
     traits::SessionParameters,
-    typed_graph::{MakeCollected, MakeMerged, MappingFunction, ScalarFunction, Side},
 };
 
 /// Calls a scalar function (`sf`, or the function of a fork) with the given positional arguments.

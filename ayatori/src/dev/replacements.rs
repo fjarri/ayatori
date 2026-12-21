@@ -4,9 +4,9 @@ use core::fmt::{self, Debug};
 use crate::{
     entities::{AnyTag, ComputedMappingTag, ComputedScalarTag, Erasable, FullName, RuntimeError, Value},
     flat_representation::Ruleset,
+    graph_representation::{CallContext, MappingFunction, ScalarFunction},
     traced_error::TraceableResult,
     traits::SessionParameters,
-    typed_graph::{CallContext, MappingFunction, ScalarFunction},
 };
 
 #[cfg(doc)]

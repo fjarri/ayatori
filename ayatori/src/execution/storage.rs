@@ -6,8 +6,8 @@ use alloc::{
 
 use crate::{
     entities::{AnyTag, MappingTag, RuntimeError, ScalarTag, Value},
+    graph_representation::Side,
     traits::PartyId,
-    typed_graph::Side,
 };
 
 #[derive(Debug)]

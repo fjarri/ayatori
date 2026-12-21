@@ -14,13 +14,13 @@ use signature::{
 
 use crate::{
     entities::{Erasable, RuntimeError, Value},
-    typed_graph::{Att, Class, Node, Prov, Scalar, Unatt},
+    graph_representation::{Att, Class, Node, Prov, Scalar, Unatt},
 };
 
 #[cfg(doc)]
 use crate::{
     execution::Session,
-    typed_graph::{secret_input, with_prefix},
+    graph_representation::{secret_input, with_prefix},
 };
 
 /// An ID of a protocol participant.

@@ -22,13 +22,12 @@ use crate::{
         DeserializeForwardedAction, FirstOfAction, ForkOutputAction, MergeScalarsAction, OnError, SendBCAction,
         SendDMAction, TransposeForwardedAction,
     },
-    traced_error::{Traceable, TraceableResult},
-    traits::SessionParameters,
-    typed_graph::MakeCollected,
-    typed_graph::{
-        CallContext, Either, MappingFunction, NonAdversarialError, RngSource, ScalarFunction, Side,
+    graph_representation::{
+        CallContext, Either, MakeCollected, MappingFunction, NonAdversarialError, RngSource, ScalarFunction, Side,
         UnattributableFailure,
     },
+    traced_error::{Traceable, TraceableResult},
+    traits::SessionParameters,
 };
 
 #[cfg(doc)]

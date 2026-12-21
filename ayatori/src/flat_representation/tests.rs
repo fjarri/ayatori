@@ -21,7 +21,7 @@ use super::{Action, OnError, Ruleset, RulesetStateChange};
 use crate::{
     dev::{BinaryFormat, TestSessionParams, TestVerifier},
     entities::{MappingTag, MaybeAttributableError, ScalarTag, SenderError, ThresholdGroup},
-    typed_graph::{
+    graph_representation::{
         Either, NodeRef, Scalar, broadcast_message, collect, collect_into, compute_fork_public,
         compute_mapping_attributable, compute_mapping_provable, compute_mapping_public, compute_scalar_opaque,
         compute_scalar_public, direct_message, merge, public_input, secret_input, secret_rng,
@@ -34,7 +34,10 @@ fn ids(ids: &[u8]) -> BTreeSet<TestVerifier> {
     ids.iter().copied().map(TestVerifier::new).collect()
 }
 
-fn erased<C: crate::typed_graph::Class, T>(node: &crate::typed_graph::Node<C, Scalar<SP, T>>) -> NodeRef<SP> {
+fn erased<C, T>(node: &crate::graph_representation::Node<C, Scalar<SP, T>>) -> NodeRef<SP>
+where
+    C: crate::graph_representation::Class,
+{
     node.node.node.clone()
 }
 
