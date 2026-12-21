@@ -49,7 +49,7 @@ An explicit name needs to be provided for:
 
 - nodes executing user-supplied `SF`, `MF` and `Fork` functions (a fork takes three names: one for the function itself, and one for each of its outputs);
 - protocol inputs (`public_input`, `secret_input`);
-- message channels (the label `L`, which is used both for the storage slots and in the message metadata);
+- message channels (the message label, which is used both for the storage slots and in the message metadata);
 - `collect` nodes, but only if the same mapping is collected more than once (`collect_into(disambiguator, ...)`);
 - nested protocols (`with_prefix(prefix, ...)`, see [Nested protocols](#nested-protocols)).
 
@@ -64,20 +64,20 @@ Tags are added internally, but it is useful to be aware of the rules governing t
 
 The tags are (as displayed in debug output and errors):
 
-| Tag                       | Type | Produced by                                        |
-|---------------------------|------|----------------------------------------------------|
-| `name` (no decoration)    | `S`  | user `SF` and `Fork` nodes, `constant`, `scalar_alias` |
-| `name` (no decoration)    | `M`  | user `MF` nodes, `mapping_alias`                   |
-| `arg|name`                | `S`  | protocol arguments (only scalar arguments are supported for now) |
-| `merged|a-or-b`           | `S`  | `merge(a, b)`; the name is built from the slot names of both arguments |
-| `collected|T`, `collected|T(d)` | `S` | `collect` of the mapping with slot `T` (with an optional disambiguator `d`) |
-| `signed-shared-local|L`   | `S`  | `serialize-and-sign-scalar` (outgoing shared message) |
-| `signed-personal-local|L` | `M`  | `serialize-and-sign-mapping` (outgoing personal messages) |
-| `sent-shared|L`           | `D`  | `send-signed-shared`                             |
-| `sent-personal|L`         | `M`  | `send-signed-personal`                             |
-| `sent-all|L`              | `D`  | `send_all`: all personal messages `L` were sent  |
-| `signed-remote|L`         | `M`  | `receive-verified` (incoming signed values)        |
-| `received|L`              | `M`  | `deserialize-and-check`                            |
+| Tag                                   | Type | Produced by                                                                    |
+|---------------------------------------|------|--------------------------------------------------------------------------------|
+| `name` (no decoration)                | `S`  | user `SF` and `Fork` nodes, `constant`, `scalar_alias`                         |
+| `name` (no decoration)                | `M`  | user `MF` nodes, `mapping_alias`                                               |
+| `arg|name`                            | `S`  | protocol arguments (only scalar arguments are supported for now)               |
+| `merged|a-or-b`                       | `S`  | `merge(a, b)`; the name is built from the slot names of both arguments         |
+| `collected|slot`, `collected|slot(d)` | `S`  | `collect` of the mapping with slot `slot` (with an optional disambiguator `d`) |
+| `signed-shared-local|label`           | `S`  | `serialize-and-sign-scalar` (outgoing shared message)                          |
+| `signed-personal-local|label`         | `M`  | `serialize-and-sign-mapping` (outgoing personal messages)                      |
+| `sent-shared|label`                   | `D`  | `send-signed-shared`                                                           |
+| `sent-personal|label`                 | `M`  | `send-signed-personal`                                                         |
+| `sent-all|label`                      | `D`  | `send_all`: all personal messages labeled `label` were sent                    |
+| `signed-remote|label`                 | `M`  | `receive-verified` (incoming signed values)                                    |
+| `received|label`                      | `M`  | `deserialize-and-check`                                                        |
 
 <!--
 TODO: the code still uses the old tags `signed-bc-local`, `signed-dm-local`, `sent-bc` and `sent-dm` (and `is_direct`, see below); rename them to match.
@@ -89,8 +89,8 @@ TODO: change tag display to use `|` instead of parentheses
 
 Even though user-computed values are displayed without decoration, they are still tagged internally (as `ComputedScalar`/`ComputedMapping`), so a user node named `sent-shared|x` cannot clash with the actual `sent-shared|x` slot.
 
-Most tags simply wrap a full name and do not stack: e.g. `received|L` is derived from `signed-remote|L` by replacing the tag.
-`collected` has a special status: it is added on top of the complete slot name of its argument, e.g. `collected|received|L` or `collected|signed-remote|L`.
+Most tags simply wrap a full name and do not stack: e.g. `received|label` is derived from `signed-remote|label` by replacing the tag.
+`collected` has a special status: it is added on top of the complete slot name of its argument, e.g. `collected|received|label` or `collected|signed-remote|label`.
 This is what makes collecting different nodes derived from the same label safe without explicit disambiguation.
 (`merged` also derives its name from the full slot names of both arguments, but as a plain string, so it is a new full name rather than a stacked tag.)
 
@@ -114,7 +114,7 @@ Public inputs carry their values, given when the graph is built, so two public i
 ### Nested protocols
 
 A nested protocol is just a function building a part of the graph from the nodes passed to it.
-`with_prefix(prefix, || ...)` calls it and adds `prefix` to the full name of every node created during the call (including message labels, so `L` becomes `prefix/L` in the metadata of the messages it sends and expects); the nodes created before the call, such as the arguments, are not affected.
+`with_prefix(prefix, || ...)` calls it and adds `prefix` to the full name of every node created during the call (including message labels, so `label` becomes `prefix/label` in the metadata of the messages it sends and expects); the nodes created before the call, such as the arguments, are not affected.
 So two calls of the same function with different prefixes never clash, and neither do their messages.
 The secret inputs created inside get prefixed too, so the protocol has to provide them under the full name (`prefix/name`).
 
@@ -150,40 +150,40 @@ Because of the different value semantics, the RNG node is restricted compared to
 
 ## Sending messages
 
-`send(*L, s, P)` (a shared message) expands into two nodes internally:
+`send(*label, s, parties)` (a shared message) expands into two nodes internally:
 
 ```ignore
-signed-shared-local|L = serialize-and-sign-scalar(secret-data, L, P, s)
-sent-shared|L         = send-signed-shared(signed-shared-local|L, P)
+signed-shared-local|label = serialize-and-sign-scalar(secret-data, label, parties, s)
+sent-shared|label         = send-signed-shared(signed-shared-local|label, parties)
 ```
 
-`send(@L, m, P)` (personal messages) expands into three:
+`send(@label, m, parties)` (personal messages) expands into three:
 
 ```ignore
-signed-personal-local|L = serialize-and-sign-mapping(secret-data, L, m)
-sent-personal|L         = send-signed-personal(signed-personal-local|L)
-sent-all|L              = send_all(sent-personal|L, P)
+signed-personal-local|label = serialize-and-sign-mapping(secret-data, label, m)
+sent-personal|label         = send-signed-personal(signed-personal-local|label)
+sent-all|label              = send_all(sent-personal|label, parties)
 ```
 
-In the Rust API the last node is created by a separate call (`send_all`), which is where the destination set `P` is given; that set then propagates upwards and determines which entries of `m` are signed and sent.
+In the Rust API the last node is created by a separate call (`send_all`), which is where the destination set `parties` is given; that set then propagates upwards and determines which entries of `m` are signed and sent.
 
 <!--
-TODO: exposing `sent-personal|L` seems to be a remainder from earlier days when message sends could fail; now it seems there's no point in exposing anything but `sent-all|L`
+TODO: exposing `sent-personal|label` seems to be a remainder from earlier days when message sends could fail; now it seems there's no point in exposing anything but `sent-all|label`
 -->
 
 Classes:
 
 - Serializing and signing cannot fail, so `serialize-and-sign-scalar` and `serialize-and-sign-mapping` are `SF-Inf` and `MF-Inf` correspondingly, with normal provability propagation.
-- `sent-shared|L` and `sent-all|L` are `D` nodes and follow the formalism's rule: their class is `fail(Weakest)`.
-  `send_all` turns the internal `sent-personal|L` mapping directly into a `D` node; it waits for all of `P` like a `collect`, but since a `D` node has no value, the `collect` rule (`Prov` becomes `Opq`) does not apply.
-- `sent-personal|L` is an internal mapping with `()` values, of class `fail(Weakest)` as well.
+- `sent-shared|label` and `sent-all|label` are `D` nodes and follow the formalism's rule: their class is `fail(Weakest)`.
+  `send_all` turns the internal `sent-personal|label` mapping directly into a `D` node; it waits for all of `parties` like a `collect`, but since a `D` node has no value, the `collect` rule (`Prov` becomes `Opq`) does not apply.
+- `sent-personal|label` is an internal mapping with `()` values, of class `fail(Weakest)` as well.
 
 `serialize-and-sign-scalar` and `serialize-and-sign-mapping` serialize the given value (the scalar, or the entry of the mapping for the given destination), attach the metadata to it, and sign the whole package.
 The metadata consists of:
 
 - the session ID;
-- the full message label `L` (with any nested-protocol prefixes);
-- the intended recipient(s): for a shared message, a hash of the (sorted) set `P` of all its recipients; for a personal message, the ID of its single recipient.
+- the full message label (with any nested-protocol prefixes);
+- the intended recipient(s): for a shared message, a hash of the (sorted) set `parties` of all its recipients; for a personal message, the ID of its single recipient.
 
 The formalism only requires that the metadata identify the intended recipient(s); the two representations are chosen so that a shared message is signed once for all its recipients, while a personal message is bound to the one party it was sent to.
 Including the recipient set of a shared message is not strictly needed to prevent impersonation (all the recipients get the same value, and every label belongs to a single send node with a party set fixed at build time), but it makes the metadata say the same thing for both kinds, and lets a recipient check that the message was meant for the recipients it expects.
@@ -225,7 +225,7 @@ These checks are independent for each value and can be done in parallel.
 
 **2. Storing.**
 The verified values have to be saved to the storage, so from here on things are necessarily sequential.
-A verified value from party `id` with label `L` goes into the entry `signed-remote|L[id]`; note that the slot name comes from the (signed) metadata, not from the graph.
+A verified value from party `id` labeled `label` goes into the entry `signed-remote|label[id]`; note that the slot name comes from the (signed) metadata, not from the graph.
 Before saving, we check whether that entry is already occupied:
 
 - if the stored value has the same metadata and the same payload, this is a duplicate; it is dropped, and both message IDs are reported to the user (resending is not provable misbehavior: anyone could have replayed the message);
@@ -235,7 +235,7 @@ Before saving, we check whether that entry is already occupied:
 Otherwise the verified value is saved, along with the message ID (to be reported if a duplicate arrives later).
 
 **3. Entering the graph.**
-This is how a received value enters the protocol graph: as an entry of the `receive-verified|L` leaf node, which is a `Prov[M]` mapping of verified signed values.
+This is how a received value enters the protocol graph: as an entry of the `receive-verified|label` leaf node, which is a `Prov[M]` mapping of verified signed values.
 It is followed by an internal `MF-A` node `deserialize-and-check`, which checks:
 
 - that the recipient metadata matches the kind of the label: a single recipient for a personal label, and, for a shared label, the hash of the recipient set expected for that label (the signer may have signed a value of the wrong kind, or for the wrong recipients; unlike the checks in preprocessing, this is the signer's fault and is provable);
@@ -244,13 +244,13 @@ It is followed by an internal `MF-A` node `deserialize-and-check`, which checks:
 
 <!-- TODO: do we need to check that the label is one of the expected ones (one of the channel labels)? -->
 
-If one of the checks fails, the failure is blamed on the signer, and, like for any other `MF-A` function, the evidence is built by tracing the arguments back to the `signed-remote|L` leaves and taking the signed values stored there.
+If one of the checks fails, the failure is blamed on the signer, and, like for any other `MF-A` function, the evidence is built by tracing the arguments back to the `signed-remote|label` leaves and taking the signed values stored there.
 
-From the user's point of view, `receive(*L)` or `receive(@L)` get expanded into:
+From the user's point of view, `receive(*label)` or `receive(@label)` get expanded into:
 
 ```ignore
-signed-remote|L: Prov[M] = receive-verified(L)
-received|L:      Prov[M] = deserialize-and-check(signed-remote(L), kind)
+signed-remote|label: Prov[M] = receive-verified(label)
+received|label:      Prov[M] = deserialize-and-check(signed-remote|label, kind)
 ```
 
 where `kind` is the kind of the label (shared or personal), fixed at build time, declaring what is expected in the recipient metadata.
@@ -266,65 +266,65 @@ A third party verifying the evidence of a provable failure needs only the sessio
 
 ## Forwarding
 
-A `fwd` node is essentially the `signed-remote(L)` node, i.e. the received values *before* they were stripped of signatures and metadata, so they can be sent on and verified by someone else.
+A `Fwd` node is essentially the `signed-remote|label` node, i.e. the received values *before* they were stripped of signatures and metadata, so they can be sent on and verified by someone else.
 
-`receive-forwardable(L_original)` expands to
+`receive-forwardable(original)` expands to
 
 ```ignore
-signed-remote|L_original: Prov[M] = receive-verified(L_original)
-received|L_original:      Prov[M] = deserialize-and-check(signed-remote|L_original, kind(L_original))
+signed-remote|original: Prov[M] = receive-verified(original)
+received|original:      Prov[M] = deserialize-and-check(signed-remote|original, kind(original))
 ```
 
 with the node wrapped in a marker type (to assert that it can only be used in `unpack-forwardable` or `send-forwarded`).
 The deserialization is always performed, even if the values are not used directly, since `send-forwarded` uses it as a precondition.
 
-`unpack-forwardable(fwd)` simply gives access to `received|L_original`.
+`unpack-forwardable(fwd)` simply gives access to `received|original`.
 
-`send-forwarded(*L_forwarded, fwd, P_senders, P_destinations)` waits until the values from all of `P_senders` are deserialized and checked,
+`send-forwarded(*forwarded, fwd, senders, destinations)` waits until the values from all of `senders` are deserialized and checked,
 and then collects their *signed* versions and sends the collection as a shared message:
 
 ```ignore
-collected|signed-remote|L_original: Opq[S]     = collect(signed-remote|L_original, P_senders)  // waits on received|L_original
-sent-shared|L_forwarded:            Prov[D] = send(*L_forwarded, collected|signed-remote|L_original, P_destinations)
+collected|signed-remote|original: Opq[S]     = collect(signed-remote|original, senders)  // waits on received|original
+sent-shared|forwarded:            Prov[D] = send(*forwarded, collected|signed-remote|original, destinations)
 ```
 
 (the second line expands further, as described in [Sending messages](#sending-messages)).
 Waiting on the deserialized values ensures that an honest forwarder never forwards a malformed value: otherwise it would be blamed for it by `check-forwarded` below.
-Since `collect` keeps the full slot name of its argument, collecting `unpack-forwardable(fwd)` elsewhere produces `collected|received|L_original`, which does not clash with the slot above.
+Since `collect` keeps the full slot name of its argument, collecting `unpack-forwardable(fwd)` elsewhere produces `collected|received|original`, which does not clash with the slot above.
 
-`receive-forwarded(*L_forwarded, L_original, P_senders, Q_forwarders)` expands to:
+`receive-forwarded(*forwarded, original, senders, forwarders)` expands to:
 
 ```ignore
-received|L_forwarded:           Prov[M]  = receive(*L_forwarded)
-verified-forward|L_forwarded:   Prov[M]  = check-forwarded(received|L_forwarded, L_original, P_senders)  // MF-A
-collected|verified-forward|L_forwarded: Opq[S] = collect(verified-forward|L_forwarded, Q_forwarders)
-transposed-forward|L_forwarded: Prov[M]  = transpose-forwarded(collected|verified-forward|L_forwarded)  // see below
-received-forward|L_forwarded:   Prov[M]  = deserialize-and-check-forwarded(transposed-forward|L_forwarded)  // MF-A
+received|forwarded:           Prov[M]  = receive(*forwarded)
+verified-forward|forwarded:   Prov[M]  = check-forwarded(received|forwarded, original, senders)  // MF-A
+collected|verified-forward|forwarded: Opq[S] = collect(verified-forward|forwarded, forwarders)
+transposed-forward|forwarded: Prov[M]  = transpose-forwarded(collected|verified-forward|forwarded)  // see below
+received-forward|forwarded:   Prov[M]  = deserialize-and-check-forwarded(transposed-forward|forwarded)  // MF-A
 ```
 
 - `check-forwarded`, for the forwarder `b`, runs the same checks as the preprocessing function on each forwarded value, but this time a failure is provably attributable to `b`, since `b` signed the bundle.
-  In addition it checks that the label of every value is `L_original`, that the set of signers is exactly `P_senders` (one value each), and that the recipient metadata matches the kind of `L_original`: for a personal label, the recipient of every value is `b`; for a shared label, it is the hash of the recipient set expected for `L_original` (which must include `b`).
+  In addition it checks that the label of every value is `original`, that the set of signers is exactly `senders` (one value each), and that the recipient metadata matches the kind of `original`: for a personal label, the recipient of every value is `b`; for a shared label, it is the hash of the recipient set expected for `original` (which must include `b`).
 - `transpose-forwarded` converts the map `forwarder -> sender -> value` into `sender -> forwarder -> value`.
   This is neither an `SF` nor an `MF` in the sense of the formalism (it turns a scalar into a mapping), and its class does not follow from the generic rules: by them it would be `Opq`.
   It is `Prov` because every entry `[c]` consists only of values signed by `c`, so it can be included in evidence against `c` as is.
   That is, when `ayatori` collects evidence for a failure, `transposed-forward` is treated as a leaf, just like `signed-remote`.
-- `deserialize-and-check-forwarded` is an `MF-A` function similar to `deserialize-and-check` (with the kind of `L_original`), but working with a map `forwarder -> signed value` instead of a single signed value.
+- `deserialize-and-check-forwarded` is an `MF-A` function similar to `deserialize-and-check` (with the kind of `original`), but working with a map `forwarder -> signed value` instead of a single signed value.
   The result `m[c][b]` is "what `c` sent to `b`, as reported by `b`".
-  For a shared `L_original` it also checks that all the forwarded values from `c` are the same; if two of them differ, `c` has signed two different values with the same label, and the failure is blamed on `c` with the two signed values as evidence (the same evidence as for conflicting values in [Receiving messages](#receiving-messages)).
+  For a shared `original` it also checks that all the forwarded values from `c` are the same; if two of them differ, `c` has signed two different values with the same label, and the failure is blamed on `c` with the two signed values as evidence (the same evidence as for conflicting values in [Receiving messages](#receiving-messages)).
 
 In the API, `receive-forwarded` is split in two: [`ForwardedMessageIn::receive`](protocol_author_api::ForwardedMessageIn::receive) creates the first two nodes, which are shared,
 and [`ForwardedMessages::collect`](protocol_author_api::ForwardedMessages::collect) (or [`ForwardedMessages::collect_into`](protocol_author_api::ForwardedMessages::collect_into)) creates the last three,
 so the same forwarded messages can be collected with several quorums.
-The disambiguator is added to the names of the last three slots, e.g. `transposed-forward|L_forwarded, d`.
+The disambiguator is added to the names of the last three slots, e.g. `transposed-forward|forwarded, d`.
 
-The evidence for a failure of `deserialize-and-check-forwarded` for `c`, or of any provable function that depends on it, includes `transposed-forward|L_forwarded[c]`: the values signed by `c`, keyed by the forwarders.
-The verifier checks that they come from a quorum of `Q_forwarders`, and that each of them is signed by `c`, has the label `L_original`, recipient metadata matching the kind of `L_original` (the forwarder as the recipient for a personal label, the expected recipient-set hash for a shared one), and the right session ID.
+The evidence for a failure of `deserialize-and-check-forwarded` for `c`, or of any provable function that depends on it, includes `transposed-forward|forwarded[c]`: the values signed by `c`, keyed by the forwarders.
+The verifier checks that they come from a quorum of `forwarders`, and that each of them is signed by `c`, has the label `original`, recipient metadata matching the kind of `original` (the forwarder as the recipient for a personal label, the expected recipient-set hash for a shared one), and the right session ID.
 It does not need the forwarders' own messages (they are not to blame).
 
 `first-of(d1, d2)` has no expansion of its own: it is a `D` slot that is filled (with an empty value) as soon as either of the two slots is filled.
 
 <!-- TODO: `DuplicateMessagesError` is created with the stored value's message ID in both `first` and `second` (`session.rs`, `try_add_verified_value`), so the user never learns the ID of the new message. -->
 
-<!-- TODO (#8): **Destination check and multiple local parties.** Preprocessing checks the destination against a set of "local participants", which currently only contains this party. If one session ever serves several parties, the `signed-remote|L[id]` slot must be keyed by destination as well, otherwise two legitimate personal messages from `id` to two local parties would be treated as conflicting. -->
+<!-- TODO (#8): **Destination check and multiple local parties.** Preprocessing checks the destination against a set of "local participants", which currently only contains this party. If one session ever serves several parties, the `signed-remote|label[id]` slot must be keyed by destination as well, otherwise two legitimate personal messages from `id` to two local parties would be treated as conflicting. -->
 
 <!-- TODO: **Conflicting values with different metadata.** The session treats two values with the same label but different metadata (in practice, a different destination) as conflicting and produces evidence, but evidence verification rejects evidence whose metadata differ. Either the session should only compare payloads when the metadata are equal (and treat a destination mismatch differently), or the verifier should accept differing destinations. -->
