@@ -150,7 +150,7 @@ Because of the different value semantics, the RNG node is restricted compared to
 
 ## Sending messages
 
-`send(:L, s, P)` (a shared message) expands into two nodes internally:
+`send(*L, s, P)` (a shared message) expands into two nodes internally:
 
 ```ignore
 signed-shared-local|L = serialize-and-sign-scalar(secret-data, L, P, s)
@@ -246,7 +246,7 @@ It is followed by an internal `MF-A` node `deserialize-and-check`, which checks:
 
 If one of the checks fails, the failure is blamed on the signer, and, like for any other `MF-A` function, the evidence is built by tracing the arguments back to the `signed-remote|L` leaves and taking the signed values stored there.
 
-From the user's point of view, `receive(:L)` or `receive(@L)` get expanded into:
+From the user's point of view, `receive(*L)` or `receive(@L)` get expanded into:
 
 ```ignore
 signed-remote|L: Prov[M] = receive-verified(L)
@@ -280,22 +280,22 @@ The deserialization is always performed, even if the values are not used directl
 
 `unpack-forwardable(fwd)` simply gives access to `received|L_original`.
 
-`send-forwarded(:L_forwarded, fwd, P_senders, P_destinations)` waits until the values from all of `P_senders` are deserialized and checked,
+`send-forwarded(*L_forwarded, fwd, P_senders, P_destinations)` waits until the values from all of `P_senders` are deserialized and checked,
 and then collects their *signed* versions and sends the collection as a shared message:
 
 ```ignore
 collected|signed-remote|L_original: Opq[S]     = collect(signed-remote|L_original, P_senders)  // waits on received|L_original
-sent-shared|L_forwarded:            Prov[D] = send(:L_forwarded, collected|signed-remote|L_original, P_destinations)
+sent-shared|L_forwarded:            Prov[D] = send(*L_forwarded, collected|signed-remote|L_original, P_destinations)
 ```
 
 (the second line expands further, as described in [Sending messages](#sending-messages)).
 Waiting on the deserialized values ensures that an honest forwarder never forwards a malformed value: otherwise it would be blamed for it by `check-forwarded` below.
 Since `collect` keeps the full slot name of its argument, collecting `unpack-forwardable(fwd)` elsewhere produces `collected|received|L_original`, which does not clash with the slot above.
 
-`receive-forwarded(:L_forwarded, L_original, P_senders, Q_forwarders)` expands to:
+`receive-forwarded(*L_forwarded, L_original, P_senders, Q_forwarders)` expands to:
 
 ```ignore
-received|L_forwarded:           Prov[M]  = receive(:L_forwarded)
+received|L_forwarded:           Prov[M]  = receive(*L_forwarded)
 verified-forward|L_forwarded:   Prov[M]  = check-forwarded(received|L_forwarded, L_original, P_senders)  // MF-A
 collected|verified-forward|L_forwarded: Opq[S] = collect(verified-forward|L_forwarded, Q_forwarders)
 transposed-forward|L_forwarded: Prov[M]  = transpose-forwarded(collected|verified-forward|L_forwarded)  // see below
