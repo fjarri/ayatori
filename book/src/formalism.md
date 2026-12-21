@@ -24,13 +24,14 @@ That claim needs justification and can be wrong (see the example of unattributab
 
 A real protocol execution involves a lot of machinery that a protocol writer does not need to think about:
 
-- **Signing and verifying messages.** Every outgoing message is signed by the sender, and every incoming message is checked against the sender's verifying key, along with other checks. In this chapter a received message is simply "a value from party `id`".
+- **Signing and verifying messages.** Every outgoing message is signed by the sender, together with its metadata (see [Sending](#built-in-functions)), and every incoming message is checked against the sender's verifying key, along with other checks. In this chapter a received message is simply "a value from party `id`".
 - **Serializing and deserializing.** Values are written as if they were sent over the wire as-is.
   In the library, a message that fails to deserialize will produce a provably attributable failure (since the payload is signed).
 - **Protection from DoS or replay attacks.** This is also handled by the library itself.
 - **Party identities.** Internally a party is identified by its verifying key; since signatures are hidden, here a party ID is just an opaque unique identifier.
 
 What remains are two main kinds of nodes (scalars and mappings), along with some helper ones, a handful of built-in functions, and the user's own functions.
+
 
 ### Assumption: messages arrive and are authentic
 
@@ -44,12 +45,12 @@ The exact way these cases are handled in `ayatori` and what is expected from the
 ## A first example
 
 Consider a simple distributed RNG protocol written in this chapter's notation.
-`P` is the set of all participants, `:x` is a message label.
+`P` is the set of all participants, `:x` is a (shared) message label.
 
 ```ignore
 my_x     = sf_rng(secret-data)                         // s: our random contribution
-sent_x   = send-broadcast-message(:x, my_x, P)         // sent: "we have sent it"
-x        = receive-broadcast-message(:x)               // m: id -> the value received from id
+sent_x   = send(:x, my_x, P)                           // sent: "we have sent it"
+x        = receive(:x)                                 // m: id -> the value received from id
 x_valid  = mf_check_range(public-data, x)              // m: id -> x[id], if it is in range
 xs       = collect(x_valid, P)                         // s: { id -> x_valid[id] for id in P }
 result   = sf_sum(public-data, xs) when sent_x         // s: the output
@@ -98,7 +99,15 @@ The notation below refers to the type of such variables, not to the variables th
 - **`Q`**: a set of party IDs with an associated quorum rule (e.g. a threshold rule "any `k` of these `n`").
   Naturally, every value of type `P` is also of type `Q` (with a trivial quorum of all parties).
 - **`L`**: the label of a message, used to match outgoing messages on one party with
-  incoming ones on another (we prefix the label literals with a colon, like `:x` in the example).
+  incoming ones on another. A label has one of two **kinds**, and the kind is part of the label itself, marked by its prefix:
+  - **shared** (`:x`): the message is a single value, the same for all its recipients;
+  - **personal** (`@x`, as in "@ someone" in a chat): every recipient gets a value of its own, intended for it alone.
+
+  The kind is part of the label's identity: wherever the label is used, it carries its kind with it, and the same name cannot be used with both prefixes. Below, `:L` and `@L` stand for a label of the corresponding kind, and a plain `L` for a label of either kind.
+
+**Labels are unique.** Each label belongs to exactly one send node of the protocol, and every party set is fixed when the graph is built (it is a build-time parameter, never derived from data).
+So a label alone determines who sends the message, what kind of message it is, and who its recipients are.
+On the receiving side, a label is received by at most one node (`receive` or `receive-forwardable`).
 
 ### Leaves
 
@@ -123,7 +132,7 @@ There are two shapes of user-defined functions:
   The function also receives `id` itself.
 
   Which IDs a mapping function is applied to is not specified at the function itself.
-  It is determined by the **sinks** downstream of it: `collect` and `send-*` nodes, which are the only nodes that name an explicit party set. The set of IDs required by the sinks is propagated upwards through all mapping nodes leading to them.
+  It is determined by the **sinks** downstream of it: `collect`, `send` and `send-forwarded` nodes, which are the only nodes that name an explicit party set. The set of IDs required by the sinks is propagated upwards through all mapping nodes leading to them.
 - `fork(s...) -> (s, s)` (**fork**): takes scalars and produces one of two scalar nodes, written `left | right = fork(...)`.
   The user-defined part returns either `Left(value)` or `Right(value)`, and only the corresponding node is created, never both.
   Only the nodes that depend on created values are ever computed, so a fork lets the protocol take one of two paths depending on the data. It is paired with the built-in `merge` below.
@@ -141,14 +150,23 @@ There are two shapes of user-defined functions:
 
 **Sending.** Sending is unconditional: the result is available once the message is handed over to the transport, and delivery is not confirmed. The result is a `sent` node: it carries no value and can only be used as a dependency, e.g. "do not output until our message is sent".
 
-- `send-broadcast-message(L, s, P) -> sent`: sends the same scalar value, labeled `L`, to every party in `P`.
-- `send-direct-message(L, m, P) -> sent`: sends a possibly different value to each party: party `id` in `P` gets the entry `m[id]`. Typical use: sending each party its own secret share.
+- `send(:L, s, P) -> sent`: sends a **shared** message: the same scalar value, labeled `:L`, to every party in `P`.
+- `send(@L, m, P) -> sent`: sends a **personal** message to each party: party `id` in `P` gets the entry `m[id]`, labeled `@L`. Typical use: sending each party its own secret share.
+
+The kind of the label must agree with the type of the value: a shared label is sent with a scalar, a personal one with a mapping.
+(Sending the same value to everyone as personal messages is never needed in practice; if it is, the scalar can first be turned into a mapping with an `mf`.)
+
+The metadata of every message, signed together with its value, includes its label and its **intended recipient(s)**.
+For a personal message this is what prevents a recipient from passing the value it was sent off as one that the sender addressed to some third party.
+How exactly the recipients are recorded is described in the next chapter.
 
 **Receiving.** A receive node is a leaf whose entries come from the network.
 Like a mapping function, it does not name the senders it expects; that is inferred from the sinks downstream.
 
-- `receive-broadcast-message(L) -> m`: `m[id]` is the broadcast message labeled `L` sent by `id`.
-- `receive-direct-message(L) -> m`: `m[id]` is the direct message labeled `L` that `id` sent to us.
+- `receive(:L) -> m`: `m[id]` is the shared message labeled `:L` sent by `id` (to us and the other recipients).
+- `receive(@L) -> m`: `m[id]` is the personal message labeled `@L` that `id` sent to us.
+
+In both cases the result is a mapping, one entry per sender; the kind of the label only says how the message was sent, and what to expect in its metadata.
 
 **Merging.**
 
@@ -194,8 +212,8 @@ Continuing the first example (`x` are the received contributions, `xs` their col
 ```ignore
 ok | bad = fork_check(xs)                          // Left if xs is valid, Right otherwise
 proof    = sf_prove(secret-data) when bad
-sent_proof = send-broadcast-message(:proof, proof, all_parties)
-proofs   = receive-broadcast-message(:proof)
+sent_proof = send(:proof, proof, all_parties)
+proofs   = receive(:proof)
 verified = mf_verify(public-data, x, proofs) when bad  // fails for id if id's proof of x[id] is invalid
 all_ok   = collect(verified, all_parties)
 resolved = sf_resolve(all_ok) when sent_proof        // all proofs are valid: a spurious error
@@ -209,7 +227,7 @@ The typical case is "send `y` only after we received `x` from all parties" (for 
 Any node can have, in addition to its arguments, a list of **dependencies**:
 
 ```ignore
-sent_y = send-broadcast-message(:y, y, all_parties) when xs_collected
+sent_y = send(:y, y, all_parties) when xs_collected
 ```
 
 The node is computed only when all of its arguments and all of its dependencies are available, but the values of the dependencies are not passed to its function.
@@ -228,38 +246,61 @@ So forwarding goes through a separate type, `fwd`, which keeps whatever is neede
 the recipient that the messages are authentic (in practice, the original signatures and metadata;
 this is described in the next chapter):
 
-- `receive-forwardable(L_original) -> fwd`: receives the direct messages labeled `L_original` and packages them
+- `receive-forwardable(L_original) -> fwd`: receives the messages labeled `L_original` (shared or personal) and packages them
   (with signatures) for forwarding.
 - `unpack-forwardable(fwd) -> m`: gives access to the received values, if we also want to use them
-  ourselves. The result is the same as what `receive-direct-message(L)` would have returned.
-- `send-forwarded(L_forwarded, fwd, P_senders, P_destinations) -> sent`: sends the packaged messages from `P_senders` to every party in `P_destinations`.
+  ourselves. The result is the same as what `receive(L_original)` would have returned.
+- `send-forwarded(:L_forwarded, fwd, P_senders, P_destinations) -> sent`: sends the packaged messages from `P_senders` to every party in `P_destinations`.
+  The forward is the same for all destinations, so its label is always shared.
   Note that `P_senders` is not a set with a quorum; the forwards will not be sent until messages from all `P_senders` are received.
   Only the messages that passed the checks of `unpack-forwardable` (that is, successfully deserialized) are forwarded,
   so that an honest forwarder cannot be blamed for a malformed message it received.
-- `receive-forwarded(L_forwarded, L_original, P_senders, Q_forwarders) -> m`: receives messages labeled `L_forwarded` that were forwarded to us, and waits until they arrive from a quorum of `Q_forwarders`. The result is keyed by the *original sender*; each value is itself a map keyed by the *original destination* (the party that forwarded it to us). So `m[c][b]` is "what `c` sent to `b`, as reported by `b`".
+- `receive-forwarded(:L_forwarded, L_original, P_senders, Q_forwarders) -> m`: receives messages labeled `:L_forwarded` that were forwarded to us, and waits until they arrive from a quorum of `Q_forwarders`. The result is keyed by the *original sender*; each value is itself a map keyed by the *forwarder* (a recipient of the original message that forwarded it to us). So `m[c][b]` is "what `c` sent to `b`, as reported by `b`".
   `P_senders` and `Q_forwarders` say which original senders and which forwarding parties we expect.
   The same forwarded messages can be received several times with different `Q_forwarders` (e.g. to act on a smaller quorum first, and on a larger one later).
+
+Each forwarded message is checked as if we had received it from its original sender ourselves, except that it was intended for the forwarder rather than for us.
+What else is checked depends on the kind of `L_original`:
+
+- **Personal** `L_original`: the forwarded message must have been addressed to the forwarder.
+  Values sent by `c` to different forwarders may legitimately differ, so `m[c][b]` is generally different for different `b`.
+- **Shared** `L_original`: the message has no single addressee, and any of its recipients can forward it.
+  An honest `c` sends only one value labeled `L_original`, so `m[c][b]` must be the same for every forwarder `b`.
+  If two forwarders report different values from `c`, `c` has signed two different values with the same label, which is a provable failure of `c` (the evidence is the two signed values).
 
 Since every value in `m[c]` is signed by `c`, a failure of an `mf-a` function of `m` for `c` is provable, even though `m[c]` combines values received from different parties.
 For example, here is the core of a Bracha-style reliable broadcast of a value from `s`, sent in shards, one to each party, with `f` faulty parties out of `n`:
 
 ```ignore
-sent_value  = send-direct-message(:value, shards, all_parties)   // only for s
-value       = receive-forwardable(:value)
+sent_value  = send(@value, shards, all_parties)                  // only for s
+value       = receive-forwardable(@value)
 sent_echo   = send-forwarded(:echo, value, {s}, all_parties)
-echoes      = receive-forwarded(:echo, :value, {s}, (n - f) of all_parties)
+echoes      = receive-forwarded(:echo, @value, {s}, (n - f) of all_parties)
 checked     = mf_check(echoes)   // fails for s if the shards it sent to different parties are inconsistent
 ```
 
-<!-- TODO: forwarding broadcast messages (as opposed to direct ones) is not covered yet. -->
+Here `@value` is personal, since every party gets its own shard.
+Forwarding shared messages is needed, for example, in a DKG where each party sends a shared message with its part of a "label", whose combination is used as a tag for a ZK proof.
+If checking a proof fails later, the verifier needs to reassemble the label, and since the parts are shared, the messages forwarded by any one party are enough:
+
+```ignore
+sent_part = send(:part, my_part, all_parties)        // our part of the label
+part_fwd  = receive-forwardable(:part)               // fwd: everyone's parts, with signatures
+part      = unpack-forwardable(part_fwd)             // m: id -> the part sent by id
+parts     = collect(part, all_parties)               // s: all the parts, combined into the label
+...
+ok | bad  = fork_check(...)                          // Right if a proof check failed
+sent_fwd  = send-forwarded(:part_fwd, part_fwd, all_parties, all_parties) when bad
+fwd_parts = receive-forwarded(:part_fwd, :part, all_parties, 1 of all_parties)
+                                                     // m: c -> b -> the part sent by c, as reported by b
+```
 
 <!--
-TODO: we seem to be mixing two meanings of "broadcast":
-(1) "send the same scalar value to multiple parties" (this is the user-facing meaning), and
-(2) "send a value so that parties other than the recipients can see it as well"
-(this depends on the transport protocol).
-The latter may be insecure in some cases even if the value is the same for everyone,
-so the user needs to be able to choose.
+TODO: broadcast. Here "broadcast" means sending a value so that it can be seen beyond its recipients
+(by all the parties, or even by actors outside the protocol): the recipients use it, and everyone else ignores it.
+It would be an option of shared sends (a performance and security detail of send semantics),
+and would not affect receive nodes. Deferred for now; the term "broadcast" is reserved for this
+and is not to be used for shared messages.
 -->
 
 ## Errors
@@ -359,7 +400,7 @@ The class of a node with dependencies is computed in two steps: first by the rul
 For example, in
 ```ignore
 xs     = collect(x_valid, all_parties)  // opq[s]
-sent_y = send-broadcast-message(:y, y, all_parties) when xs
+sent_y = send(:y, y, all_parties) when xs
 ```
 with `y` of class `prov`, the send is `prov`, not `opq`: any failure before `xs` is provable, and the value of `sent_y` does not depend on the collected messages.
 A dependency on an `att` node, on the other hand, would make the send `att`.
@@ -419,7 +460,7 @@ In the error-round example above, assuming `fork_check`, `sf_prove` and `sf_reso
 ```ignore
 ok | bad   = fork_check(xs)                                        // opq[s], opq[s]
 proof      = sf_prove(secret-data) when bad                        // opq[s]
-sent_proof = send-broadcast-message(:proof, proof, all_parties)  // fail(opq) = prov -> prov[sent]
+sent_proof = send(:proof, proof, all_parties)                    // fail(opq) = prov -> prov[sent]
 verified   = mf_verify(public-data, x, proofs) when bad            // mf-a, weakest = prov, fail(bad) = prov -> prov[m]
 all_ok     = collect(verified, P)                                  // opq[s]
 resolved   = sf_resolve(all_ok) when sent_proof                    // opq[s]
@@ -441,9 +482,9 @@ data is pointless, as discussed above.)
 ### Sending and receiving
 
 ```ignore
-send-broadcast-message(L, s, P)   -> fail(weakest)[sent]
-send-direct-message(L, m, P)      -> fail(weakest)[sent]
-send-forwarded(L, fwd, P, P)      -> fail(weakest)[sent] == prov[sent]
+send(:L, s, P)                    -> fail(weakest)[sent]
+send(@L, m, P)                    -> fail(weakest)[sent]
+send-forwarded(:L, fwd, P, P)     -> fail(weakest)[sent] == prov[sent]
 ```
 Sending is unconditional and delivery is not checked, so the send itself never fails.
 But a send only happens once the value being sent has been computed, so any failure that could prevent that value from being computed can also prevent anything that waits on the send.
@@ -452,11 +493,11 @@ On the other hand, a `sent` node carries no value, so it is always reproducible.
 (For `send-forwarded`, the only argument is the `fwd`, which comes straight from a `receive-forwardable` leaf, so `weakest = prov`. As for any node, unattributable failures elsewhere can still weaken it through its dependencies.)
 
 ```ignore
-receive-broadcast-message(L)                                        -> prov[m]
-receive-direct-message(L)                                           -> prov[m]
-receive-forwardable(L)                                              -> prov[fwd]
-receive-forwarded(L_forwarded, L_original, P_senders, Q_forwarders) -> prov[m]
-unpack-forwardable(fwd)                                             -> prov[m]
+receive(:L)                                                          -> prov[m]
+receive(@L)                                                          -> prov[m]
+receive-forwardable(L)                                               -> prov[fwd]
+receive-forwarded(:L_forwarded, L_original, P_senders, Q_forwarders) -> prov[m]
+unpack-forwardable(fwd)                                              -> prov[m]
 ```
 A received message may be invalid (e.g. fail to deserialize), and that is the sender's fault.
 For the protocol writer, all that matters is that anything that comes out of a `receive-*` node can be included in the evidence in case of a failure.
@@ -478,8 +519,8 @@ infallible and `mf_check_range` is `mf-a`:
 
 ```ignore
 my_x    = sf_rng(secret-data)                            // sf-inf,  weakest = opq   -> opq[s]
-sent_x  = send-broadcast-message(:x, my_x, all_parties)  // send,    fail(opq)       -> prov[sent]
-x       = receive-broadcast-message(:x)                  //                          -> prov[m]
+sent_x  = send(:x, my_x, all_parties)                    // send,    fail(opq)       -> prov[sent]
+x       = receive(:x)                                    //                          -> prov[m]
 x_valid = mf_check_range(public-data, x)                 // mf-a,    weakest = prov  -> prov[m]
 xs      = collect(x_valid, all_parties)                  // collect, weakest = prov  -> opq[s]
 result  = sf_sum(public-data, xs) when sent_x            // sf-inf,  weakest = opq   -> opq[s]
