@@ -174,9 +174,23 @@ impl<SP: SessionParameters> SignedValue<SP> {
     pub fn metadata(&self) -> &ValueMetadata<SP> {
         &self.metadata
     }
+
+    /// Returns the encapsulated serialized value (without verifying the signature).
+    pub(crate) fn serialized_value(&self) -> &SerializedValue {
+        &self.value
+    }
+
+    /// Checks if the value is correctly signed.
+    pub(crate) fn is_signature_correct(&self) -> bool {
+        self.verify_inner().is_ok()
+    }
 }
 
 /// A signed hash of the value and metadata.
+#[expect(
+    dead_code,
+    reason = "forwarding currently sends full signed values; hashes may be used later"
+)]
 #[derive_where::derive_where(Debug, Clone, Serialize, Deserialize)]
 pub struct SignedHash<SP: SessionParameters> {
     signature: SP::Signature,
@@ -186,6 +200,10 @@ pub struct SignedHash<SP: SessionParameters> {
     hash: digest::Output<SP::Digest>,
 }
 
+#[expect(
+    dead_code,
+    reason = "forwarding currently sends full signed values; hashes may be used later"
+)]
 impl<SP: SessionParameters> SignedHash<SP> {
     /// The party that signed the value.
     pub fn source(&self) -> &SP::Verifier {
@@ -244,6 +262,10 @@ impl<SP: SessionParameters> VerifiedValue<SP> {
     }
 
     /// Returns `true` if the hash in `other` is equal to the hash of this value.
+    #[expect(
+        dead_code,
+        reason = "forwarding currently sends full signed values; hashes may be used later"
+    )]
     pub fn payload_hash_matches(&self, other: &SignedHash<SP>) -> bool {
         let value_hash = hash_serialized_value::<SP::Digest>(&self.value);
         value_hash == other.hash
@@ -261,6 +283,10 @@ impl<SP: SessionParameters> VerifiedValue<SP> {
 
     /// Turns this into a signed hash (essentially replacing the actual value with its hash,
     /// keeping the metadata intact).
+    #[expect(
+        dead_code,
+        reason = "forwarding currently sends full signed values; hashes may be used later"
+    )]
     pub fn to_signed_hash(&self) -> SignedHash<SP> {
         let value_hash = hash_serialized_value::<SP::Digest>(&self.value);
         SignedHash {

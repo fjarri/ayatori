@@ -14,24 +14,21 @@ use itertools::Itertools;
 use signature::Keypair;
 
 use super::{
-    evidence::{
-        ConflictingMessagesEvidence, Evidence, EvidenceKind, SenderErrorEvidence, SenderErrorWithRevealEvidence,
-        ThirdPartyErrorEvidence,
-    },
+    evidence::{ConflictingMessagesEvidence, Evidence, EvidenceKind, ForwardedEvidence, SenderErrorEvidence},
     storage::Storage,
-    task::{PreprocessMessageTask, SessionUpdate, SessionUpdateEnum, Task},
+    task::{ForwardedBundle, PreprocessMessageTask, SessionUpdate, SessionUpdateEnum, Task, TaskContext},
 };
 #[cfg(feature = "dev")]
 use crate::dev::Replacement;
 use crate::{
     entities::{
-        AnyTag, AssociatedData, ComputedScalarTag, Erasable, EvidenceVerdict, FullName, MappingTag, Message, MessageId,
-        RemoteSignedTag, RuntimeError, ScalarTag, SessionId, SignedValue, SpuriousError, Value, VerifiedValue,
+        AnyTag, Erasable, MappingTag, Message, MessageId, RemoteSignedTag, RuntimeError, ScalarTag, SessionId,
+        SignedValue, SpuriousError, Value, VerifiedValue,
     },
-    flat_representation::{Action, OnError, Ruleset, RulesetStateChange},
-    graph_representation::{AnyNode, ArgNodes, OutputNode, PartyBuildData, PrivateInputs, PublicInputs},
+    flat_representation::{EvidenceSource, OnError, Ruleset, RulesetStateChange},
+    graph_representation::{NodeRef, RngSource},
     traced_error::{Traceable, TraceableResult},
-    traits::{ExecutableProtocol, SessionParameters},
+    traits::{BuildContext, Protocol, SessionParameters},
 };
 
 #[derive_where::derive_where(Debug)]
@@ -41,12 +38,26 @@ pub(crate) struct SessionData<SP: SessionParameters> {
     pub(crate) local_participants: BTreeSet<SP::Verifier>,
 }
 
+/// Builds the graph of the protocol `P` for the party `verifier`, returning the output node.
+pub(crate) fn build_graph<SP, P>(
+    verifier: &SP::Verifier,
+    shared_data: &P::SharedData,
+) -> Result<NodeRef<SP>, RuntimeError>
+where
+    SP: SessionParameters,
+    P: Protocol<SP>,
+{
+    let output = P::build(&BuildContext::new(verifier), shared_data)?;
+    Ok(output.node.node)
+}
+
 /// A state of a protocol being executed.
 #[derive_where::derive_where(Debug)]
-pub struct Session<SP: SessionParameters, P: ExecutableProtocol<SP>> {
+pub struct Session<SP: SessionParameters, P: Protocol<SP>> {
     ruleset: Ruleset<SP>,
     storage: Storage<SP::Verifier>,
-    signer: Option<Arc<SP::Signer>>,
+    signer: Arc<SP::Signer>,
+    rng_source: RngSource<SP>,
     verifier: SP::Verifier,
     data: Arc<SessionData<SP>>,
     provable_errors: BTreeMap<SP::Verifier, Evidence<SP, P>>,
@@ -56,49 +67,75 @@ pub struct Session<SP: SessionParameters, P: ExecutableProtocol<SP>> {
     phantom: PhantomData<fn() -> P>,
 }
 
-fn make_tree<SP, P>(verifier: &SP::Verifier, shared_data: &P::SharedData) -> Result<OutputNode<SP>, RuntimeError>
-where
-    SP: SessionParameters,
-    P: ExecutableProtocol<SP>,
-{
-    let build_data = P::make_build_data(shared_data);
-    let signature = P::signature();
-    let arg_nodes = ArgNodes::new(&signature);
-    let party_build_data = PartyBuildData::new(verifier);
-    P::build(&party_build_data, &build_data, arg_nodes).map(Into::into)
-}
-
 impl<SP, P> Session<SP, P>
 where
     SP: SessionParameters,
-    P: ExecutableProtocol<SP>,
+    P: Protocol<SP>,
 {
-    fn new_inner(
+    /// Creates a new session with the given party identity (signer), and session ID.
+    ///
+    /// `rng` is only used to create the session's random seed; all the randomness used during the execution
+    /// (by the protocol functions, and for signing) is derived from it.
+    pub fn new(
+        rng: &mut SP::Rng,
         id: SessionId<SP>,
-        signer: Option<SP::Signer>,
-        verifier: &SP::Verifier,
-        output_node: &OutputNode<SP>,
-        private_inputs: PrivateInputs,
+        signer: SP::Signer,
+        private_data: &P::PrivateData,
         shared_data: &P::SharedData,
     ) -> Result<Self, RuntimeError> {
+        Self::new_inner(rng, id, signer, private_data, shared_data, |_ruleset| Ok(()))
+    }
+
+    /// Creates a new session applying some replacements to the node functions (for testing purposes).
+    #[cfg(feature = "dev")]
+    pub fn new_with_replacements(
+        rng: &mut SP::Rng,
+        id: SessionId<SP>,
+        signer: SP::Signer,
+        private_data: &P::PrivateData,
+        shared_data: &P::SharedData,
+        replacements: &[&Replacement<SP>],
+    ) -> Result<Self, RuntimeError> {
+        Self::new_inner(rng, id, signer, private_data, shared_data, |ruleset| {
+            for replacement in replacements {
+                replacement
+                    .apply(ruleset)
+                    .or_with_context(|| format!("Failed to apply {replacement:?}"))?;
+            }
+            Ok(())
+        })
+    }
+
+    fn new_inner(
+        rng: &mut SP::Rng,
+        id: SessionId<SP>,
+        signer: SP::Signer,
+        private_data: &P::PrivateData,
+        shared_data: &P::SharedData,
+        modify_ruleset: impl FnOnce(&mut Ruleset<SP>) -> Result<(), RuntimeError>,
+    ) -> Result<Self, RuntimeError> {
+        let verifier = signer.verifying_key();
+        let output_node = build_graph::<SP, P>(&verifier, shared_data)
+            .or_with_context(|| "Failed to build the protocol graph".into())?;
+        let mut ruleset = Ruleset::new(&output_node).or_with_context(|| "Failed to build the ruleset".into())?;
+        modify_ruleset(&mut ruleset)?;
+
         let participants = P::all_participants(shared_data);
         let local_participants = BTreeSet::from([verifier.clone()]);
-        let public_inputs = P::make_public_inputs(shared_data);
-
-        let ruleset = Ruleset::new(output_node, &private_inputs.names())
-            .or_with_context(|| "Failed to build the ruleset".into())?;
-        let storage = Storage::new();
-
         let data = Arc::new(SessionData {
             id,
             participants,
             local_participants,
         });
+
+        let rng_source = RngSource::new(rng).or_with_context(|| "Failed to create the session's random seed".into())?;
+
         let mut session = Self {
             ruleset,
-            storage,
-            signer: signer.map(Arc::new),
-            verifier: verifier.clone(),
+            storage: Storage::new(),
+            signer: Arc::new(signer),
+            rng_source,
+            verifier,
             data,
             provable_errors: BTreeMap::new(),
             attributable_errors: BTreeMap::new(),
@@ -107,108 +144,48 @@ where
             phantom: PhantomData,
         };
 
+        let secret_inputs = P::make_secret_inputs(private_data).into_inner();
         session
-            .fill_inputs(public_inputs, private_inputs)
+            .fill_inputs(&secret_inputs)
             .or_with_context(|| "Failed to associate protocol inputs with the input nodes".into())?;
 
         Ok(session)
     }
 
-    fn fill_inputs(&mut self, public_inputs: PublicInputs, private_inputs: PrivateInputs) -> Result<(), RuntimeError> {
-        let arguments = self.ruleset.arguments().clone();
+    fn fill_inputs(&mut self, secret_inputs: &BTreeMap<String, Value>) -> Result<(), RuntimeError> {
+        let required = self.ruleset.secret_inputs().clone();
 
-        let public_values = public_inputs.into_inner();
-        let private_values = private_inputs.into_inner();
-
-        let public_names = public_values.keys().collect::<BTreeSet<_>>();
-        let private_names = private_values.keys().collect::<BTreeSet<_>>();
-
-        if !public_names.is_disjoint(&private_names) {
-            let mut intersection = public_names.intersection(&private_names);
+        // Note: we are allowing some secret inputs to be unused.
+        let missing = required
+            .keys()
+            .filter(|name| !secret_inputs.contains_key(*name))
+            .join(", ");
+        if !missing.is_empty() {
             return Err(RuntimeError::new(format!(
-                "Intersecting names in public and private arguments: {}",
-                intersection.join(", ")
+                "Some secret inputs required by the graph are not given: {missing}",
             )));
         }
 
-        let arguments_given = public_names.union(&private_names).copied().collect::<BTreeSet<_>>();
-        let arguments_required = arguments.keys().collect::<BTreeSet<_>>();
-
-        // Note: we are allowing some arguments to be unused.
-
-        if !arguments_required.is_subset(&arguments_given) {
-            let missing_args = arguments_required.difference(&arguments_given).join(", ");
-            return Err(RuntimeError::new(format!(
-                "Some arguments required by the graph are not given: {missing_args}",
-            )));
+        let mut values = self.ruleset.public_values().to_vec();
+        for (name, store_in) in required {
+            // Checked above.
+            let value = secret_inputs
+                .get(&name)
+                .ok_or_else(|| RuntimeError::new(format!("Secret input `{name}` is not given")))?;
+            values.push((store_in.into(), value.clone()));
+        }
+        if let Some(store_in) = self.ruleset.rng_slot() {
+            values.push((store_in.clone().into(), Value::new(self.rng_source.clone())));
         }
 
-        for (name, value) in public_values {
-            if let Some(store_in) = arguments.get(&name) {
-                self.add_scalar(&ScalarTag::from(store_in.clone()), value)
-                    .or_with_context(|| format!("Failed to add the private input `{store_in}` to the storage"))?;
-            }
-        }
-
-        for (name, value) in private_values {
-            if let Some(store_in) = arguments.get(&name) {
-                self.add_scalar(&ScalarTag::from(store_in.clone()), value)
-                    .or_with_context(|| format!("Failed to add the public input `{store_in}` to the storage"))?;
-            }
+        for (store_in, value) in values {
+            // Inputs cannot be outputs (the output is a computed node), and cannot make collects unsatisfiable.
+            let _state_change = self
+                .add_scalar(&store_in, value)
+                .or_with_context(|| format!("Failed to add the input `{store_in}` to the storage"))?;
         }
 
         Ok(())
-    }
-
-    /// Creates a new session with the given party identity (signer), and session ID.
-    pub fn new(
-        id: SessionId<SP>,
-        signer: SP::Signer,
-        private_data: &P::PrivateData,
-        shared_data: &P::SharedData,
-    ) -> Result<Self, RuntimeError> {
-        let verifier = signer.verifying_key();
-        let output_node = make_tree::<SP, P>(&verifier, shared_data)
-            .or_with_context(|| "Failed to build the protocol graph".into())?;
-        let private_inputs = P::make_private_inputs(private_data);
-        Self::new_inner(id, Some(signer), &verifier, &output_node, private_inputs, shared_data)
-    }
-
-    pub(crate) fn new_with_reproduction_subtree(
-        id: SessionId<SP>,
-        subtree_root: &MappingTag,
-        reported_by: &SP::Verifier,
-        guilty_party: &SP::Verifier,
-        shared_data: &P::SharedData,
-        associated_data: Option<&AssociatedData<SP>>,
-    ) -> Result<Self, RuntimeError> {
-        let full_graph = make_tree::<SP, P>(reported_by, shared_data)
-            .or_with_context(|| "Failed to build the protocol graph".into())?;
-        let output_node = AnyNode::from(full_graph)
-            .get_reproduction_subtree(subtree_root, guilty_party, associated_data)
-            .or_with_context(|| format!("Failed to extract the reproduction subtree for node `{subtree_root}`"))?;
-        Self::new_inner(id, None, reported_by, &output_node, PrivateInputs::new(), shared_data)
-    }
-
-    /// Creates a new session applying some replacements to the node graph (for testing purposes).
-    #[cfg(feature = "dev")]
-    pub fn new_with_replacements(
-        id: SessionId<SP>,
-        signer: SP::Signer,
-        private_data: &P::PrivateData,
-        shared_data: &P::SharedData,
-        replacements: &[&Replacement<SP>],
-    ) -> Result<Self, RuntimeError> {
-        let verifier = signer.verifying_key();
-        let mut output_node = make_tree::<SP, P>(&verifier, shared_data)
-            .or_with_context(|| "Failed to build the protocol graph".into())?;
-        for replacement in replacements {
-            output_node = replacement
-                .apply(&output_node)
-                .or_with_context(|| format!("Failed to apply the replacement for node `{}`", output_node.store_in()))?;
-        }
-        let private_inputs = P::make_private_inputs(private_data);
-        Self::new_inner(id, Some(signer), &verifier, &output_node, private_inputs, shared_data)
     }
 
     /// Returns the identity of the party associated with the session.
@@ -244,10 +221,9 @@ where
     }
 
     #[must_use]
-    fn register_attributable_error(&mut self, guilty_party: SP::Verifier, tag: &MappingTag) -> AddSessionUpdate<SP> {
+    fn register_attributable_error(&mut self, guilty_party: SP::Verifier, description: String) -> AddSessionUpdate<SP> {
         let state_change = self.ruleset.update_with_banned_party(&guilty_party);
-        self.attributable_errors
-            .insert(guilty_party, format!("Error when calculating {tag}"));
+        self.attributable_errors.insert(guilty_party, description);
         state_change.into()
     }
 
@@ -286,7 +262,7 @@ where
             // and let the user deal with it, if possible.
             let error = MessageAttributableError::DuplicateMessages(DuplicateMessagesError {
                 first: typed_existing_value.message_id().clone(),
-                second: typed_existing_value.message_id().clone(),
+                second: typed_received_value.message_id().clone(),
             });
             return Ok(AddSessionUpdate::MessageAttributableError(error));
         }
@@ -310,24 +286,21 @@ where
         }
     }
 
-    pub(crate) fn get_output<T: Erasable + Clone>(&self, output_tag: &ComputedScalarTag) -> Result<T, RuntimeError> {
-        let tag = ScalarTag::from(output_tag.clone());
+    fn get_output<T: Erasable + Clone>(&self) -> Result<T, RuntimeError> {
+        let AnyTag::Scalar(tag) = self.ruleset.output_tag() else {
+            return Err(RuntimeError::new("The output node is not a scalar"));
+        };
         let value = self
             .storage
-            .get_scalar(&tag)
+            .get_scalar(tag)
             .or_with_context(|| "Failed to get the output value from storage".into())?;
         value
             .downcast::<T>()
             .or_with_context(|| "Failed to downcast the output value".into())
     }
 
-    pub(crate) fn finalize_with_evidence_verdict(self) -> Result<EvidenceVerdict, RuntimeError> {
-        self.get_output::<EvidenceVerdict>(self.ruleset.output_tag())
-            .or_with_context(|| "Failed to extract the evidence verdict".into())
-    }
-
     fn finalize_with_success(self) -> Result<SessionReport<SP, P>, RuntimeError> {
-        let result = self.get_output::<P::Output>(self.ruleset.output_tag())?;
+        let result = self.get_output::<P::Output>()?;
         Ok(self.make_report(SessionOutcome::Success(result)))
     }
 
@@ -356,45 +329,16 @@ where
             return Ok(Some(task.into()));
         }
 
-        if let Some(action) = self.ruleset.pop_action() {
-            return Ok(Some(match action {
-                Action::SendBC(action) => Task::from_send_bc_action(&self.storage, action)?,
-                Action::SendDM(action) => Task::from_send_dm_action(&self.storage, action)?,
-                Action::ComputeScalar(action) => {
-                    Task::from_compute_scalar_action(&self.data.id, self.verifier(), &self.storage, action)?
-                }
-                Action::ComputeMappingElement(action) => {
-                    Task::from_compute_mapping_element_action(&self.data.id, self.verifier(), &self.storage, action)?
-                }
-                Action::ComputeSerializeAndSignScalar(action) => {
-                    let signer = self.signer.as_ref().ok_or_else(|| {
-                        // This can happen if a serialization node somehow remains
-                        // in an evidence verification subtree.
-                        RuntimeError::new(
-                            "Attempted to execute a serialize-and-sign node in a session without a signer",
-                        )
-                    })?;
-                    Task::from_compute_serialize_and_sign_scalar_action(signer, &self.data.id, &self.storage, action)?
-                }
-                Action::ComputeSerializeAndSignElement(action) => {
-                    let signer = self.signer.as_ref().ok_or_else(|| {
-                        // This can happen if a serialization node somehow remains
-                        // in an evidence verification subtree.
-                        RuntimeError::new(
-                            "Attempted to execute a serialize-and-sign node in a session without a signer",
-                        )
-                    })?;
-                    Task::from_compute_serialize_and_sign_element_action(signer, &self.data.id, &self.storage, action)?
-                }
-                Action::ComputeDeserializeElement(action) => {
-                    Task::from_compute_deserialize_element_action(&self.storage, action)?
-                }
-                Action::MergeScalar(action) => Task::from_merge_scalars_action(&self.storage, action)?,
-                Action::Collect(action) => Task::from_collect_action(&self.storage, action)?,
-            }));
-        }
+        let Some(action) = self.ruleset.pop_action() else {
+            return Ok(None);
+        };
 
-        Ok(None)
+        let context = TaskContext {
+            session_id: &self.data.id,
+            storage: &self.storage,
+            signing: Some((&self.signer, &self.rng_source)),
+        };
+        Task::from_action(&context, action).map(Some)
     }
 
     /// Registers the result of an executed task.
@@ -414,6 +358,13 @@ where
                 let report = self.make_report(SessionOutcome::SpuriousError(SpuriousErrorOutcome { store_in, error }));
                 SessionState::Unfinishable(report)
             }
+            AddSessionUpdate::UnattributableFailure { store_in, description } => {
+                let report = self.make_report(SessionOutcome::UnattributableFailure(UnattributableFailureOutcome {
+                    store_in,
+                    description,
+                }));
+                SessionState::Unfinishable(report)
+            }
         })
     }
 
@@ -430,8 +381,10 @@ where
             SessionUpdateEnum::SpuriousError { store_in, error } => {
                 Ok(AddSessionUpdate::SpuriousError { store_in, error })
             }
-            SessionUpdateEnum::ComputedScalar { store_in, result }
-            | SessionUpdateEnum::Collected { store_in, result } => self.add_scalar(&store_in, result),
+            SessionUpdateEnum::UnattributableFailure { store_in, description } => {
+                Ok(AddSessionUpdate::UnattributableFailure { store_in, description })
+            }
+            SessionUpdateEnum::ComputedScalar { store_in, result } => self.add_scalar(&store_in, result),
             SessionUpdateEnum::ComputedMappingElement {
                 store_in,
                 index,
@@ -443,33 +396,25 @@ where
                 error,
                 on_error,
             } => match on_error {
-                OnError::Escalate => Ok(self.register_attributable_error(guilty_party, &store_in)),
-                OnError::CollectEvidence(message_names) => {
-                    let signed_values = collect_evidence(&self.storage, &guilty_party, &message_names)
+                OnError::Escalate => Ok(self.register_attributable_error(
+                    guilty_party,
+                    format!("Error when calculating `{store_in}`: {error}"),
+                )),
+                OnError::CollectEvidence(sources) => {
+                    let (signed_values, forwarded) = collect_evidence(&self.storage, &guilty_party, &sources)
                         .or_with_context(|| format!("Failed to collect evidence for {store_in} failure"))?;
-                    let evidence = SenderErrorEvidence::new(&self.verifier, &store_in, signed_values, error);
+                    let evidence = SenderErrorEvidence::new(&self.verifier, &store_in, signed_values, forwarded, error);
                     Ok(self.register_provable_error(Evidence::new(&self.data.id, &guilty_party, evidence.into())))
                 }
             },
-            SessionUpdateEnum::SenderErrorWithReveal {
+            SessionUpdateEnum::AttributableError {
                 store_in,
                 guilty_party,
-                error,
-                on_error,
-            } => match on_error {
-                OnError::Escalate => Ok(self.register_attributable_error(guilty_party, &store_in)),
-                OnError::CollectEvidence(message_names) => {
-                    let signed_values = collect_evidence(&self.storage, &guilty_party, &message_names)
-                        .or_with_context(|| format!("Failed to collect evidence for {store_in} failure"))?;
-                    let evidence = SenderErrorWithRevealEvidence::new(&self.verifier, &store_in, signed_values, error);
-                    Ok(self.register_provable_error(Evidence::new(&self.data.id, &guilty_party, evidence.into())))
-                }
-            },
-            SessionUpdateEnum::ThirdPartyError { store_in, error } => {
-                let (guilty_party, error) = error.unpack();
-                let evidence = ThirdPartyErrorEvidence::new(&self.verifier, &store_in, error);
-                Ok(self.register_provable_error(Evidence::new(&self.data.id, &guilty_party, evidence.into())))
-            }
+                description,
+            } => Ok(self.register_attributable_error(
+                guilty_party,
+                format!("Error when calculating `{store_in}`: {description}"),
+            )),
             SessionUpdateEnum::Preprocessed {
                 store_in,
                 source,
@@ -486,53 +431,69 @@ where
                 Ok(AddSessionUpdate::MessageAttributableError(error))
             }
             SessionUpdateEnum::ExternalBan { party_id, reason } => Ok(self.register_banned_party(party_id, reason)),
-            SessionUpdateEnum::MergedScalars { store_in, result } => {
-                self.add_scalar(&ScalarTag::from(store_in), result)
-            }
         }
     }
 }
 
-fn collect_evidence<SP: SessionParameters>(
+/// The guilty party's signed messages, and its values forwarded by other parties.
+type CollectedEvidence<SP> = (Vec<SignedValue<SP>>, Vec<ForwardedEvidence<SP>>);
+
+/// Collects the parts of the evidence of a failure of a computation for `guilty_party`:
+/// the signed messages it sent, and the values it sent that were forwarded to us by other parties.
+pub(crate) fn collect_evidence<SP: SessionParameters>(
     storage: &Storage<SP::Verifier>,
     guilty_party: &SP::Verifier,
-    message_names: &BTreeSet<FullName>,
-) -> Result<Vec<SignedValue<SP>>, RuntimeError> {
+    sources: &BTreeSet<EvidenceSource>,
+) -> Result<CollectedEvidence<SP>, RuntimeError> {
     let mut signed_values = Vec::new();
-    for name in message_names {
-        let value = storage
-            .get_elem(
-                &MappingTag::from(RemoteSignedTag::new_with_full_name(name)),
-                guilty_party,
-            )
-            .or_with_context(|| format!("Failed to get the signed message `{name}`"))?;
-        let signed_value = value
-            .downcast_ref::<VerifiedValue<SP>>()
-            .or_with_context(|| format!("Failed to downcast the signed message `{name}`"))?
-            .clone()
-            .unverify();
-        signed_values.push(signed_value);
+    let mut forwarded = Vec::new();
+    for source in sources {
+        match source {
+            EvidenceSource::Message(name) => {
+                let value = storage
+                    .get_elem(
+                        &MappingTag::from(RemoteSignedTag::new_with_full_name(name)),
+                        guilty_party,
+                    )
+                    .or_with_context(|| format!("Failed to get the signed message `{name}`"))?;
+                let signed_value = value
+                    .downcast_ref::<VerifiedValue<SP>>()
+                    .or_with_context(|| format!("Failed to downcast the signed message `{name}`"))?
+                    .clone()
+                    .unverify();
+                signed_values.push(signed_value);
+            }
+            EvidenceSource::Forwarded(tag) => {
+                let value = storage
+                    .get_elem(&MappingTag::from(tag.clone()), guilty_party)
+                    .or_with_context(|| format!("Failed to get the forwarded values `{tag}`"))?;
+                let values = value
+                    .downcast_ref::<ForwardedBundle<SP>>()
+                    .or_with_context(|| format!("Failed to downcast the forwarded values `{tag}`"))?
+                    .clone();
+                forwarded.push(ForwardedEvidence {
+                    tag: tag.clone(),
+                    values,
+                });
+            }
+        }
     }
-    Ok(signed_values)
+    Ok((signed_values, forwarded))
 }
 
 /// A wrapper for a session that has reached the output.
 #[derive_where::derive_where(Debug)]
-pub struct ReachedOutputSession<SP: SessionParameters, P: ExecutableProtocol<SP>>(Session<SP, P>);
+pub struct ReachedOutputSession<SP: SessionParameters, P: Protocol<SP>>(Session<SP, P>);
 
 impl<SP, P> ReachedOutputSession<SP, P>
 where
     SP: SessionParameters,
-    P: ExecutableProtocol<SP>,
+    P: Protocol<SP>,
 {
     /// Destroys the session and returns the report containing the output
     /// and recorded failures of remote parties (if any).
     pub fn finalize(self) -> Result<SessionReport<SP, P>, RuntimeError> {
         self.0.finalize_with_success()
-    }
-
-    pub(crate) fn finalize_with_evidence_verdict(self) -> Result<EvidenceVerdict, RuntimeError> {
-        self.0.finalize_with_evidence_verdict()
     }
 
     /// Returns the contained session allowing to continue with the event loop.
@@ -546,7 +507,7 @@ where
 impl<SP, P> AsRef<Session<SP, P>> for ReachedOutputSession<SP, P>
 where
     SP: SessionParameters,
-    P: ExecutableProtocol<SP>,
+    P: Protocol<SP>,
 {
     fn as_ref(&self) -> &Session<SP, P> {
         &self.0
@@ -555,7 +516,7 @@ where
 
 /// Possible results of attempting to finalize a session.
 #[derive_where::derive_where(Debug)]
-pub enum SessionState<SP: SessionParameters, P: ExecutableProtocol<SP>> {
+pub enum SessionState<SP: SessionParameters, P: Protocol<SP>> {
     /// The session is in progress.
     ///
     /// Continue working with the returned session object.
@@ -572,7 +533,7 @@ pub enum SessionState<SP: SessionParameters, P: ExecutableProtocol<SP>> {
     },
     /// The session has reached the output.
     ReachedOutput(ReachedOutputSession<SP, P>),
-    /// The session is unfinishable due to some nodes having been banned.
+    /// The session cannot be finished (see the report's outcome for the reason).
     Unfinishable(SessionReport<SP, P>),
 }
 
@@ -627,7 +588,7 @@ impl<SP: SessionParameters> core::error::Error for DuplicateMessagesError<SP> {}
 
 /// The results of a session.
 #[derive_where::derive_where(Debug, Clone)]
-pub struct SessionReport<SP: SessionParameters, P: ExecutableProtocol<SP>> {
+pub struct SessionReport<SP: SessionParameters, P: Protocol<SP>> {
     /// The session's outcome.
     pub outcome: SessionOutcome<SP, P>,
     /// The provable attributable errors registered during the execution.
@@ -638,7 +599,7 @@ pub struct SessionReport<SP: SessionParameters, P: ExecutableProtocol<SP>> {
     pub external_bans: BTreeMap<SP::Verifier, String>,
 }
 
-impl<SP: SessionParameters, P: ExecutableProtocol<SP>> SessionReport<SP, P> {
+impl<SP: SessionParameters, P: Protocol<SP>> SessionReport<SP, P> {
     /// Returns the protocol's output if the session was successful.
     pub fn success(self) -> Option<P::Output> {
         if let SessionOutcome::Success(output) = self.outcome {
@@ -661,7 +622,7 @@ impl<SP: SessionParameters, P: ExecutableProtocol<SP>> SessionReport<SP, P> {
 /// Possible session outcomes.
 #[derive_where::derive_where(Debug, Clone)]
 #[derive(displaydoc::Display)]
-pub enum SessionOutcome<SP: SessionParameters, P: ExecutableProtocol<SP>> {
+pub enum SessionOutcome<SP: SessionParameters, P: Protocol<SP>> {
     /// Reached the output successfully.
     #[displaydoc("Success: {0:?}")]
     Success(P::Output),
@@ -674,6 +635,9 @@ pub enum SessionOutcome<SP: SessionParameters, P: ExecutableProtocol<SP>> {
     /// A [`SpuriousError`] error occurred in one of the computations.
     #[displaydoc("Spurious error: {0}")]
     SpuriousError(SpuriousErrorOutcome),
+    /// An unattributable failure occurred in one of the computations.
+    #[displaydoc("Unattributable failure: {0}")]
+    UnattributableFailure(UnattributableFailureOutcome),
 }
 
 enum AddSessionUpdate<SP: SessionParameters> {
@@ -682,6 +646,7 @@ enum AddSessionUpdate<SP: SessionParameters> {
     ImpossibleToCollect(Vec<ScalarTag>),
     MessageAttributableError(MessageAttributableError<SP>),
     SpuriousError { store_in: AnyTag, error: SpuriousError },
+    UnattributableFailure { store_in: AnyTag, description: String },
 }
 
 impl<SP: SessionParameters> From<RulesetStateChange> for AddSessionUpdate<SP> {
@@ -704,7 +669,7 @@ impl Display for UnfinishableOutcome {
     }
 }
 
-/// Contains the specifics about why the session was impossible to finalize.
+/// Contains the specifics about a spurious error that made the session impossible to finalize.
 #[derive(Debug, Clone)]
 pub struct SpuriousErrorOutcome {
     store_in: AnyTag,
@@ -714,5 +679,18 @@ pub struct SpuriousErrorOutcome {
 impl Display for SpuriousErrorOutcome {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> Result<(), fmt::Error> {
         write!(f, "Spurious error when calculating {}: {}", self.store_in, self.error)
+    }
+}
+
+/// Contains the specifics about an unattributable failure that made the session impossible to finalize.
+#[derive(Debug, Clone)]
+pub struct UnattributableFailureOutcome {
+    store_in: AnyTag,
+    description: String,
+}
+
+impl Display for UnattributableFailureOutcome {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> Result<(), fmt::Error> {
+        write!(f, "Failure when calculating {}: {}", self.store_in, self.description)
     }
 }

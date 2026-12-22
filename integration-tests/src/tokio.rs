@@ -4,20 +4,22 @@ mod tests {
 
     use ayatori::{
         dev::{
-            BinaryFormat, TestSessionParams, TestSigner,
+            TestSigner,
             tokio::{SessionRunner, run_sessions_async},
         },
         protocol_user_api::{
-            BroadcastsSupported, DirectMessagesOnly, Session, SessionId, SessionRunnerConfiguration, ThresholdGroup,
+            BroadcastsSupported, DirectMessagesOnly, Session, SessionId, SessionRunnerConfiguration,
             tokio::{par_run_session, run_session},
         },
-        signature::{Keypair, rand_core::SeedableRng},
+        signature::rand_core::SeedableRng,
     };
     use rand_chacha::ChaCha8Rng;
 
-    use crate::distributed_rng::TestProtocol;
+    use crate::{
+        common::{SP, ids, party_group, signers},
+        distributed_rng::TestProtocol,
+    };
 
-    type SP = TestSessionParams<BinaryFormat, ChaCha8Rng>;
     type P = TestProtocol;
 
     async fn async_run<F, C>(f: F)
@@ -25,17 +27,17 @@ mod tests {
         F: for<'a> SessionRunner<'a, SP, P, C>,
         C: SessionRunnerConfiguration<SP>,
     {
-        let signers = (1..4).map(TestSigner::new).collect::<Vec<_>>();
-        let ids = signers.iter().map(Keypair::verifying_key).collect::<Vec<_>>();
-
-        let shared_data = ThresholdGroup::new(&ids.iter().cloned().collect());
+        let ids = ids();
+        let shared_data = party_group();
 
         let mut rng = ChaCha8Rng::seed_from_u64(123);
         let session_id = SessionId::random(&mut rng).unwrap();
 
-        let sessions = signers
+        let sessions = signers()
             .into_iter()
-            .map(|signer| Session::<SP, P>::new(session_id.clone(), signer, &(), &shared_data).unwrap())
+            .map(|signer: TestSigner| {
+                Session::<SP, P>::new(&mut rng, session_id.clone(), signer, &(), &shared_data).unwrap()
+            })
             .collect::<Vec<_>>();
 
         let results = run_sessions_async::<SP, P, _, C>(&mut rng, sessions, f).await.unwrap();

@@ -1,184 +1,144 @@
-use alloc::{
-    collections::{BTreeMap, BTreeSet},
-    format,
-    string::{String, ToString},
-};
+//! Class-restricted function arguments.
+//!
+//! Which nodes are accepted is determined by [`FnArgs<SP, K, C>`]: scalar functions (`K = ScalarFn`)
+//! take scalar and RNG nodes, mapping functions (`K = MappingFn`) take mapping nodes as well;
+//! in both cases the nodes must have class `C` or a stronger one (that is, arguments are implicitly cast
+//! to the required class).
+
+use alloc::{vec, vec::Vec};
 
 use super::{
-    any_node::AnyNode,
-    constructors::scalar_argument,
-    specific_nodes::{Node, ScalarArgument},
+    classes::{Class, WeakensTo},
+    entities::{Erasable, SessionParameters},
+    erased::{self, ByRef, FreshRng, Single},
+    graph::NodeRef,
+    nodes::{Mapping, Node, Rng, Scalar},
+    sealed,
 };
-use crate::{
-    entities::{Erasable, RuntimeError, Value},
-    traits::SessionParameters,
-};
 
-#[cfg(doc)]
-use crate::protocol_author_api::{ComposableProtocol, ExecutableProtocol, call_protocol};
+// ---------------------------------------------------------------------------------------------------------------------
+// Class-restricted arguments
+// ---------------------------------------------------------------------------------------------------------------------
 
-/// Party-specific data available during the build stage of the protocol.
-#[derive_where::derive_where(Debug, Clone)]
-pub struct PartyBuildData<SP: SessionParameters> {
-    id: SP::Verifier,
+/// The kind of function the arguments are for: [`ScalarFn`] or [`MappingFn`].
+pub trait FnKind: sealed::FnKind {}
+
+/// Arguments of a scalar function (`sf` or `fork`): scalars only.
+#[derive(Debug, Clone, Copy)]
+pub struct ScalarFn;
+
+/// Arguments of a mapping function (`mf`): scalars and mappings.
+#[derive(Debug, Clone, Copy)]
+pub struct MappingFn;
+
+impl sealed::FnKind for ScalarFn {}
+impl sealed::FnKind for MappingFn {}
+impl FnKind for ScalarFn {}
+impl FnKind for MappingFn {}
+
+/// A node usable as an argument of a function of kind `K` where class `C` is required:
+/// a node of an acceptable type, of class `C` or stronger.
+pub trait FnArg<SP: SessionParameters, K: FnKind, C: Class>: sealed::FnArg<SP> {
+    /// How the argument is passed to the function.
+    type Extract: erased::sealed::ExtractArg<SP>;
 }
 
-impl<SP: SessionParameters> PartyBuildData<SP> {
-    // Intentionally not creatable by the user since we use it to propagate the party ID to subprotocols,
-    // and we don't want it to be possible to build a subprotocol with a different ID.
-    pub(crate) fn new(id: &SP::Verifier) -> Self {
-        Self { id: id.clone() }
-    }
-
-    /// The ID of the party for which the protocol is being built.
-    pub fn id(&self) -> &SP::Verifier {
-        &self.id
-    }
-}
-
-/// Private party-specific inputs to the protocol (see [`ExecutableProtocol::make_private_inputs`]).
-///
-/// These inputs cannot be used to verify evidence of malicious behavior,
-/// so a failure of a node that has these inputs as its leaves is unprovable.
-#[derive(Debug, Default)]
-pub struct PrivateInputs(BTreeMap<String, Value>);
-
-impl PrivateInputs {
-    /// Creates a new inputs structure.
-    #[must_use]
-    pub fn new() -> Self {
-        Self(BTreeMap::new())
-    }
-
-    /// Adds an input to the list.
-    ///
-    /// The name should be one of those mentioned in [`ComposableProtocol::signature`].
-    #[must_use]
-    pub fn input<T: Erasable>(self, name: &str, value: T) -> Self {
-        let mut args = self.0;
-        args.insert(name.to_string(), Value::new(value));
-        Self(args)
-    }
-
-    #[must_use]
-    pub(crate) fn names(&self) -> BTreeSet<String> {
-        self.0.keys().cloned().collect()
-    }
-
-    pub(crate) fn into_inner(self) -> BTreeMap<String, Value> {
-        self.0
+impl<SP: SessionParameters, C1: Class, T> sealed::FnArg<SP> for Node<C1, Scalar<SP, T>> {
+    fn node(&self) -> NodeRef<SP> {
+        self.node.node.clone()
     }
 }
 
-/// Shared public inputs to the protocol (see [`ExecutableProtocol::make_public_inputs`]).
-#[derive(Debug, Default)]
-pub struct PublicInputs(BTreeMap<String, Value>);
+impl<SP, K, T, C, C1> FnArg<SP, K, C> for Node<C1, Scalar<SP, T>>
+where
+    SP: SessionParameters,
+    K: FnKind,
+    T: Erasable,
+    C: Class,
+    C1: WeakensTo<C>,
+{
+    type Extract = ByRef<T>;
+}
 
-impl PublicInputs {
-    /// Creates a new inputs structure.
-    #[must_use]
-    pub fn new() -> Self {
-        Self(BTreeMap::new())
-    }
-
-    /// Adds an input to the list.
-    ///
-    /// The name should be one of those mentioned in [`ComposableProtocol::signature`].
-    #[must_use]
-    pub fn input<T: Erasable>(self, name: &str, value: T) -> Self {
-        let mut args = self.0;
-        args.insert(name.to_string(), Value::new(value));
-        Self(args)
-    }
-
-    pub(crate) fn into_inner(self) -> BTreeMap<String, Value> {
-        self.0
+impl<SP: SessionParameters, C1: Class> sealed::FnArg<SP> for Node<C1, Rng<SP>> {
+    fn node(&self) -> NodeRef<SP> {
+        self.node.node.clone()
     }
 }
 
-/// A structure containing [`ScalarArgument`] nodes corresponding to the inputs
-/// declared in [`PrivateInputs`] and [`PublicInputs`].
-#[derive_where::derive_where(Debug, Default)]
-pub struct ArgNodes<SP: SessionParameters>(BTreeMap<String, Node<ScalarArgument<SP>>>);
+impl<SP, K, C, C1> FnArg<SP, K, C> for Node<C1, Rng<SP>>
+where
+    SP: SessionParameters,
+    K: FnKind,
+    C: Class,
+    C1: WeakensTo<C>,
+{
+    type Extract = FreshRng;
+}
 
-impl<SP: SessionParameters> ArgNodes<SP> {
-    pub(crate) fn new(signature: &ProtocolSignature) -> Self {
-        Self(
-            signature
-                .0
-                .iter()
-                .map(|name| (name.clone(), scalar_argument(name)))
-                .collect(),
-        )
-    }
-
-    /// Returns the node corresponding to the input named `name`.
-    pub fn get(&self, name: &str) -> Result<&Node<ScalarArgument<SP>>, RuntimeError> {
-        self.0
-            .get(name)
-            .ok_or_else(|| RuntimeError::new(format!("Argument {name} was not found")))
+impl<SP: SessionParameters, C1: Class, T> sealed::FnArg<SP> for Node<C1, Mapping<SP, T>> {
+    fn node(&self) -> NodeRef<SP> {
+        self.node.node.clone()
     }
 }
 
-/// A structure used to define inputs to a sub-protocol (see [`call_protocol`]).
-#[derive_where::derive_where(Debug, Default)]
-pub struct ProtocolArgs<SP: SessionParameters>(BTreeMap<String, AnyNode<SP>>);
+impl<SP, T, C, C1> FnArg<SP, MappingFn, C> for Node<C1, Mapping<SP, T>>
+where
+    SP: SessionParameters,
+    T: Erasable,
+    C: Class,
+    C1: WeakensTo<C>,
+{
+    type Extract = ByRef<T>;
+}
 
-impl<SP: SessionParameters> ProtocolArgs<SP> {
-    /// Creates a new inputs structure.
-    #[must_use]
-    pub fn new() -> Self {
-        Self(BTreeMap::new())
-    }
+/// Arguments of a function of kind `K` requiring class `C`: `()`, `&x`, or a tuple `(&x1, &x2, ...)`
+/// of [`FnArg`] nodes.
+pub trait FnArgs<SP: SessionParameters, K: FnKind, C: Class>: sealed::FnArgs<SP> {
+    /// The types of the arguments' values.
+    type Types: erased::sealed::ExtractArgs<SP>;
+}
 
-    /// Adds an input to the list.
-    ///
-    /// The name should be one of those mentioned in [`ComposableProtocol::signature`].
-    #[must_use]
-    pub fn input(self, name: &str, value: impl Into<AnyNode<SP>>) -> Self {
-        let mut args = self.0;
-        args.insert(name.to_string(), value.into());
-        Self(args)
+impl<SP: SessionParameters> sealed::FnArgs<SP> for () {
+    fn nodes(self) -> Vec<NodeRef<SP>> {
+        Vec::new()
     }
 }
 
-/// A structure used to define the protocol signature in [`ComposableProtocol::signature`].
-#[derive(Debug, Default)]
-pub struct ProtocolSignature(BTreeSet<String>);
+impl<SP: SessionParameters, K: FnKind, C: Class> FnArgs<SP, K, C> for () {
+    type Types = ();
+}
 
-impl ProtocolSignature {
-    /// Creates an empty structure.
-    #[must_use]
-    pub fn new() -> Self {
-        Self(BTreeSet::new())
+impl<SP: SessionParameters, X: sealed::FnArg<SP>> sealed::FnArgs<SP> for &X {
+    fn nodes(self) -> Vec<NodeRef<SP>> {
+        vec![self.node()]
     }
+}
 
-    /// Adds an input to the list.
-    #[must_use]
-    pub fn input(self, name: &str) -> Self {
-        let mut args = self.0;
-        args.insert(name.to_string());
-        Self(args)
-    }
+impl<SP: SessionParameters, K: FnKind, C: Class, X: FnArg<SP, K, C>> FnArgs<SP, K, C> for &X {
+    type Types = Single<X::Extract>;
+}
 
-    pub(crate) fn bind<SP: SessionParameters>(
-        &self,
-        args: ProtocolArgs<SP>,
-    ) -> Result<BoundProtocolArgs<SP>, RuntimeError> {
-        if self.0 != args.0.keys().cloned().collect::<BTreeSet<_>>() {
-            return Err(RuntimeError::new("Argument mismatch when binding"));
+macro_rules! impl_tuple_args {
+    ($($ty:ident $var:ident),+) => {
+        impl<SP: SessionParameters, $($ty: sealed::FnArg<SP>),+> sealed::FnArgs<SP> for ($(&$ty,)+) {
+            fn nodes(self) -> Vec<NodeRef<SP>> {
+                let ($($var,)+) = self;
+                vec![$($var.node()),+]
+            }
         }
 
-        Ok(BoundProtocolArgs(args.0))
-    }
+        impl<SP: SessionParameters, K: FnKind, C: Class, $($ty: FnArg<SP, K, C>),+> FnArgs<SP, K, C> for ($(&$ty,)+) {
+            type Types = ($($ty::Extract,)+);
+        }
+    };
 }
 
-pub(crate) struct BoundProtocolArgs<SP: SessionParameters>(BTreeMap<String, AnyNode<SP>>);
-
-impl<SP: SessionParameters> BoundProtocolArgs<SP> {
-    pub fn get(&self, name: &str) -> Result<&AnyNode<SP>, RuntimeError> {
-        self.0
-            .get(name)
-            .ok_or_else(|| RuntimeError::new(format!("Bound argument {name} was not found")))
-    }
-}
+impl_tuple_args!(X1 x1);
+impl_tuple_args!(X1 x1, X2 x2);
+impl_tuple_args!(X1 x1, X2 x2, X3 x3);
+impl_tuple_args!(X1 x1, X2 x2, X3 x3, X4 x4);
+impl_tuple_args!(X1 x1, X2 x2, X3 x3, X4 x4, X5 x5);
+impl_tuple_args!(X1 x1, X2 x2, X3 x3, X4 x4, X5 x5, X6 x6);
+impl_tuple_args!(X1 x1, X2 x2, X3 x3, X4 x4, X5 x5, X6 x6, X7 x7);
+impl_tuple_args!(X1 x1, X2 x2, X3 x3, X4 x4, X5 x5, X6 x6, X7 x7, X8 x8);

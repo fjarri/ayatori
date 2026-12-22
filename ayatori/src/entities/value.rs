@@ -58,7 +58,7 @@ where
 }
 
 #[derive(Clone)]
-pub(crate) struct Value(Arc<dyn ErasableInternal>);
+pub struct Value(Arc<dyn ErasableInternal>);
 
 impl Debug for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> Result<(), fmt::Error> {
@@ -184,11 +184,6 @@ impl<F: WireFormat> SerdeAdapter<F> {
 
     pub(crate) fn serialize(&self, value: &Value) -> Result<SerializedValue, RuntimeError> {
         self.0.serialize(value)
-    }
-
-    /// Serializes a typed value.
-    pub fn serialize_typed<T: Erasable>(&self, value: T) -> Result<SerializedValue, RuntimeError> {
-        self.serialize(&Value::new(value))
     }
 
     pub(crate) fn deserialize(&self, serialized_value: &SerializedValue) -> Result<Value, DeserializationError> {

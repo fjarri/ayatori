@@ -13,6 +13,7 @@ pub use config::{
 pub use evidence::Evidence;
 pub use session::{
     DuplicateMessagesError, InvalidMessageError, MessageAttributableError, ReachedOutputSession, Session,
-    SessionOutcome, SessionReport, SessionState, UnfinishableOutcome,
+    SessionOutcome, SessionReport, SessionState, SpuriousErrorOutcome, UnattributableFailureOutcome,
+    UnfinishableOutcome,
 };
-pub use task::{DeterministicTask, RandomizedTask, SendTask, SessionUpdate, Task};
+pub use task::{DeterministicTask, SendTask, SessionUpdate, Task};

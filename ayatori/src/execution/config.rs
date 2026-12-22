@@ -1,4 +1,6 @@
-use alloc::{collections::BTreeSet, vec::Vec};
+use alloc::collections::BTreeSet;
+#[cfg(feature = "dev")]
+use alloc::vec::Vec;
 
 use super::{
     session::MessageAttributableError,

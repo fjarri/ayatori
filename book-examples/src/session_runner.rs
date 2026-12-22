@@ -2,13 +2,12 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use ayatori::protocol_user_api::{
-    ExecutableProtocol, RuntimeError, Session, SessionParameters, SessionReport,
+    Protocol, RuntimeError, Session, SessionParameters, SessionReport,
     SessionRunnerConfiguration, SessionState, SessionUpdate, Task,
 };
 
 // ANCHOR: signature
 pub async fn run_session<SP, P, C>(
-    rng: &mut SP::Rng,
     tx: &mpsc::Sender<C::MessageOut>,
     rx: &mut mpsc::Receiver<SessionUpdate<SP>>,
     cancellation: CancellationToken,
@@ -16,7 +15,7 @@ pub async fn run_session<SP, P, C>(
 ) -> Result<SessionReport<SP, P>, RuntimeError>
 where
     SP: SessionParameters,
-    P: ExecutableProtocol<SP>,
+    P: Protocol<SP>,
     C: SessionRunnerConfiguration<SP>,
 {
     // ANCHOR_END: signature
@@ -35,9 +34,6 @@ where
                     // ANCHOR: task_deterministic
                     Task::Deterministic(task) => task.execute(),
                     // ANCHOR_END: task_deterministic
-                    // ANCHOR: task_randomized
-                    Task::Randomized(task) => task.execute(rng),
-                    // ANCHOR_END: task_randomized
                     // ANCHOR: task_send
                     Task::Send(task) => {
                         let (update, iter) = C::send_task_into_messages_out(task)?;
@@ -124,6 +120,7 @@ mod tests {
             .into_iter()
             .map(|signer| {
                 Session::<SP, P>::new(
+                    &mut rng,
                     session_id.clone(),
                     signer,
                     &private_data,

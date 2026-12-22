@@ -1,16 +1,14 @@
-use alloc::{
-    collections::{BTreeMap, BTreeSet},
-    string::{String, ToString},
-};
+use alloc::{boxed::Box, collections::BTreeSet, string::ToString, vec::Vec};
 use core::fmt::{self, Display};
 
 use itertools::Itertools;
 
 use super::{
     actions::{
-        Action, CollectAction, ComputeDeserializeElementAction, ComputeMappingElementAction, ComputeScalarAction,
-        ComputeSerializeAndSignElementAction, ComputeSerializeAndSignScalarAction, MergeScalarsAction, SendBCAction,
-        SendDMAction,
+        Action, CheckForwardedAction, CollectAction, ComputeDeserializeElementAction, ComputeMappingElementAction,
+        ComputeScalarAction, ComputeSerializeAndSignElementAction, ComputeSerializeAndSignScalarAction,
+        DeserializeForwardedAction, FirstOfAction, ForkOutputAction, MergeScalarsAction, SendBCAction, SendDMAction,
+        TransposeForwardedAction,
     },
     conditions::{
         ElementCondition, ElementConditionWithState, QuorumCondition, QuorumConditionWithState, ScalarCondition,
@@ -19,20 +17,38 @@ use super::{
 };
 use crate::{
     entities::{
-        AnyTag, ComputedMappingTag, ComputedScalarTag, DeserializeFunction, FullName, LocalSignedBCTag,
-        LocalSignedDMTag, MappingFunction, MappingTag, MergedScalarTag, ReceivedTag, RemoteSignedTag, ScalarFunction,
-        ScalarTag, SentBCTag, SentDMTag, SerdeAdapter, SerializeAndSignBCFunction, SerializeAndSignDMFunction,
+        AnyTag, ComputedMappingTag, ComputedScalarTag, FirstOfTag, FullName, LocalSignedBCTag, LocalSignedDMTag,
+        MappingTag, MergedScalarTag, PartyGroup, ReceivedForwardTag, ReceivedTag, RemoteSignedTag, ScalarTag,
+        SentBCTag, SentDMTag, SerdeAdapter, TransposedForwardTag, VerifiedForwardTag,
     },
-    graph_representation::{
-        Collect, ComputeMapping, ComputeScalar, DeserializeAndCheck, MergeScalars, SendAll, SendBC, SendDM,
-        SerializeAndSignBC, SerializeAndSignDM,
-    },
+    graph_representation::{MakeCollected, MakeMerged, MappingFunction, ScalarFunction, Side},
     traits::SessionParameters,
 };
 
+/// A part of the evidence for a provable failure.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum EvidenceSource {
+    /// The guilty party's message with this label (as received by us).
+    Message(FullName),
+    /// The guilty party's messages from a collection of forwarded messages (keyed by the forwarder).
+    Forwarded(TransposedForwardTag),
+}
+
+impl Display for EvidenceSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Message(name) => write!(f, "{name}"),
+            Self::Forwarded(tag) => write!(f, "{tag}"),
+        }
+    }
+}
+
+/// What to do when an `mf-a` function (including `deserialize-and-check`) fails for some entry.
 #[derive(Debug, Clone)]
 pub(crate) enum OnError {
-    CollectEvidence(BTreeSet<FullName>),
+    /// The failure is provable: collect the guilty party's messages from these sources as the evidence.
+    CollectEvidence(BTreeSet<EvidenceSource>),
+    /// The failure is attributable, but there is no evidence to collect.
     Escalate,
 }
 
@@ -48,11 +64,15 @@ pub(super) enum ScalarRuleKind<SP: SessionParameters> {
     Compute {
         store_in: ComputedScalarTag,
         function: ScalarFunction<SP>,
-        args: BTreeMap<String, ScalarTag>,
+        args: Vec<ScalarTag>,
+    },
+    ForkOutput {
+        store_in: ComputedScalarTag,
+        fork: ComputedScalarTag,
+        side: Side,
     },
     SerializeAndSign {
         store_in: LocalSignedBCTag,
-        function: SerializeAndSignBCFunction<SP>,
         data: ScalarTag,
         message_name: FullName,
         serde_adapter: SerdeAdapter<SP::WireFormat>,
@@ -61,62 +81,104 @@ pub(super) enum ScalarRuleKind<SP: SessionParameters> {
         store_in: MergedScalarTag,
         left: ScalarTag,
         right: ScalarTag,
+        make: MakeMerged,
+    },
+    FirstOf {
+        store_in: FirstOfTag,
+        left: ScalarTag,
+        right: ScalarTag,
     },
 }
 
 impl<SP: SessionParameters> ScalarRule<SP> {
-    pub fn new_compute(node: &ComputeScalar<SP>) -> Self {
-        let scalar_condition = ScalarConditionWithState::new(ScalarCondition::from_compute_scalar(node));
-        let dependencies_condition =
-            ScalarConditionWithState::new(ScalarCondition::from_dependencies(&node.dependencies));
+    /// If this rule computes `tag`, replaces its function with `map(function)` and returns `true`.
+    #[cfg(feature = "dev")]
+    pub fn replace_function(
+        &mut self,
+        tag: &ComputedScalarTag,
+        map: &mut dyn FnMut(ScalarFunction<SP>) -> ScalarFunction<SP>,
+    ) -> bool {
+        match &mut self.kind {
+            ScalarRuleKind::Compute { store_in, function, .. } if store_in == tag => {
+                *function = map(function.clone());
+                true
+            }
+            _ => false,
+        }
+    }
 
-        let arg_tags = node
-            .args
-            .iter()
-            .map(|(name, arg)| {
-                let arg = arg.store_in().to_owned();
-                (name.clone(), arg)
-            })
-            .collect();
-
+    pub fn new_compute(
+        store_in: ComputedScalarTag,
+        function: ScalarFunction<SP>,
+        args: Vec<ScalarTag>,
+        dependencies: Vec<ScalarTag>,
+    ) -> Self {
         Self {
-            dependencies_condition,
-            scalar_condition,
+            dependencies_condition: ScalarConditionWithState::new(ScalarCondition::all_of(dependencies)),
+            scalar_condition: ScalarConditionWithState::new(ScalarCondition::all_of(args.iter().cloned())),
             kind: ScalarRuleKind::Compute {
-                store_in: node.store_in.clone(),
-                function: node.function(),
-                args: arg_tags,
+                store_in,
+                function,
+                args,
             },
         }
     }
 
-    pub fn new_serialize_and_sign(node: &SerializeAndSignBC<SP>) -> Self {
-        let scalar_condition = ScalarConditionWithState::new(ScalarCondition::from_serialize_and_sign_bc(node));
-        let dependencies_condition = ScalarConditionWithState::new(ScalarCondition::empty());
+    pub fn new_fork_output(
+        store_in: ComputedScalarTag,
+        fork: ComputedScalarTag,
+        side: Side,
+        dependencies: Vec<ScalarTag>,
+    ) -> Self {
         Self {
-            dependencies_condition,
-            scalar_condition,
+            dependencies_condition: ScalarConditionWithState::new(ScalarCondition::all_of(dependencies)),
+            scalar_condition: ScalarConditionWithState::new(ScalarCondition::all_of([fork.clone().into()])),
+            kind: ScalarRuleKind::ForkOutput { store_in, fork, side },
+        }
+    }
+
+    pub fn new_serialize_and_sign(
+        store_in: LocalSignedBCTag,
+        data: ScalarTag,
+        message_name: FullName,
+        serde_adapter: SerdeAdapter<SP::WireFormat>,
+    ) -> Self {
+        Self {
+            dependencies_condition: ScalarConditionWithState::new(ScalarCondition::empty()),
+            scalar_condition: ScalarConditionWithState::new(ScalarCondition::all_of([data.clone()])),
             kind: ScalarRuleKind::SerializeAndSign {
-                store_in: node.store_in.clone(),
-                function: node.function.clone(),
-                data: node.data.store_in().to_owned(),
-                message_name: node.message_name.clone(),
-                serde_adapter: node.serde_adapter.clone(),
+                store_in,
+                data,
+                message_name,
+                serde_adapter,
             },
         }
     }
 
-    pub fn new_merge(node: &MergeScalars<SP>) -> Self {
-        let dependencies_condition = ScalarConditionWithState::new(ScalarCondition::empty());
-        let scalar_condition = ScalarConditionWithState::new(ScalarCondition::from_merged_scalar(node));
+    pub fn new_merge(
+        store_in: MergedScalarTag,
+        left: ScalarTag,
+        right: ScalarTag,
+        make: MakeMerged,
+        dependencies: Vec<ScalarTag>,
+    ) -> Self {
         Self {
-            dependencies_condition,
-            scalar_condition,
+            dependencies_condition: ScalarConditionWithState::new(ScalarCondition::all_of(dependencies)),
+            scalar_condition: ScalarConditionWithState::new(ScalarCondition::either(left.clone(), right.clone())),
             kind: ScalarRuleKind::Merge {
-                store_in: node.store_in.clone(),
-                left: node.left.store_in().to_owned(),
-                right: node.right.store_in().to_owned(),
+                store_in,
+                left,
+                right,
+                make,
             },
+        }
+    }
+
+    pub fn new_first_of(store_in: FirstOfTag, left: ScalarTag, right: ScalarTag, dependencies: Vec<ScalarTag>) -> Self {
+        Self {
+            dependencies_condition: ScalarConditionWithState::new(ScalarCondition::all_of(dependencies)),
+            scalar_condition: ScalarConditionWithState::new(ScalarCondition::either(left.clone(), right.clone())),
+            kind: ScalarRuleKind::FirstOf { store_in, left, right },
         }
     }
 
@@ -140,22 +202,32 @@ impl<SP: SessionParameters> ScalarRule<SP> {
                 function,
                 args,
             }),
+            ScalarRuleKind::ForkOutput { store_in, fork, side } => {
+                Action::ForkOutput(ForkOutputAction { store_in, fork, side })
+            }
             ScalarRuleKind::SerializeAndSign {
                 store_in,
-                function,
                 data,
                 message_name,
                 serde_adapter,
             } => Action::ComputeSerializeAndSignScalar(ComputeSerializeAndSignScalarAction {
                 store_in,
-                function,
                 data,
                 message_name,
                 serde_adapter,
             }),
-            ScalarRuleKind::Merge { store_in, left, right } => {
-                Action::MergeScalar(MergeScalarsAction { store_in, left, right })
-            }
+            ScalarRuleKind::Merge {
+                store_in,
+                left,
+                right,
+                make,
+            } => Action::MergeScalar(MergeScalarsAction {
+                store_in,
+                left,
+                right,
+                make,
+            }),
+            ScalarRuleKind::FirstOf { store_in, .. } => Action::FirstOf(FirstOfAction { store_in }),
         }
     }
 }
@@ -165,30 +237,39 @@ pub(super) struct CollectRule<SP: SessionParameters> {
     dependencies_condition: ScalarConditionWithState,
     quorum_condition: QuorumConditionWithState<SP::Verifier>,
     store_in: ScalarTag,
-    values: MappingTag,
+    /// The mapping whose entries are collected.
+    read_from: MappingTag,
+    make: MakeCollected<SP>,
 }
 
 impl<SP: SessionParameters> CollectRule<SP> {
-    pub fn new(node: &Collect<SP>) -> Self {
-        let dependencies_condition =
-            ScalarConditionWithState::new(ScalarCondition::from_dependencies(&node.dependencies));
-        let quorum_condition = QuorumConditionWithState::new(QuorumCondition::from_collect(node));
-        Self {
-            dependencies_condition,
-            quorum_condition,
-            store_in: node.store_in.clone().into(),
-            values: node.values.store_in().to_owned(),
-        }
+    /// A `collect` node, or the `sent-all` node of a direct message (for which `group` requires all the destinations).
+    pub fn new(
+        store_in: ScalarTag,
+        values: MappingTag,
+        group: Box<dyn PartyGroup<SP::Verifier>>,
+        make: MakeCollected<SP>,
+        dependencies: Vec<ScalarTag>,
+    ) -> Self {
+        Self::new_with_source(store_in, values.clone(), values, group, make, dependencies)
     }
 
-    pub fn new_send_all(node: &SendAll<SP>) -> Self {
-        let dependencies_condition = ScalarConditionWithState::new(ScalarCondition::empty());
-        let quorum_condition = QuorumConditionWithState::new(QuorumCondition::from_send_all(node));
+    /// Same as [`new`](Self::new), but the quorum is checked on the mapping `values`,
+    /// and the entries are taken from the mapping `read_from` (which must be filled for the same IDs by then).
+    pub fn new_with_source(
+        store_in: ScalarTag,
+        values: MappingTag,
+        read_from: MappingTag,
+        group: Box<dyn PartyGroup<SP::Verifier>>,
+        make: MakeCollected<SP>,
+        dependencies: Vec<ScalarTag>,
+    ) -> Self {
         Self {
-            dependencies_condition,
-            quorum_condition,
-            store_in: node.store_in.clone().into(),
-            values: node.values.as_ref().store_in.clone().into(),
+            dependencies_condition: ScalarConditionWithState::new(ScalarCondition::all_of(dependencies)),
+            quorum_condition: QuorumConditionWithState::new(QuorumCondition::new(values, group)),
+            store_in,
+            read_from,
+            make,
         }
     }
 
@@ -219,8 +300,9 @@ impl<SP: SessionParameters> CollectRule<SP> {
     pub fn into_action(self) -> Action<SP> {
         Action::Collect(CollectAction {
             store_in: self.store_in,
-            values: self.values,
+            values: self.read_from,
             sources: self.quorum_condition.available_ids(),
+            make: self.make,
         })
     }
 }
@@ -238,98 +320,188 @@ pub(super) enum MappingRuleKind<SP: SessionParameters> {
     Compute {
         store_in: ComputedMappingTag,
         function: MappingFunction<SP>,
-        args: BTreeMap<String, AnyTag>,
+        args: Vec<AnyTag>,
         on_error: OnError,
     },
     SerializeAndSign {
         store_in: LocalSignedDMTag,
-        function: SerializeAndSignDMFunction<SP>,
-        data: AnyTag,
+        data: MappingTag,
         message_name: FullName,
         serde_adapter: SerdeAdapter<SP::WireFormat>,
     },
     Deserialize {
         store_in: ReceivedTag,
-        function: DeserializeFunction<SP>,
         data: RemoteSignedTag,
         serde_adapter: SerdeAdapter<SP::WireFormat>,
         expected_senders: BTreeSet<SP::Verifier>,
+        is_direct: bool,
+        on_error: OnError,
+    },
+    CheckForwarded {
+        store_in: VerifiedForwardTag,
+        data: ReceivedTag,
+        original_label: FullName,
+        senders: BTreeSet<SP::Verifier>,
+        on_error: OnError,
+    },
+    TransposeForwarded {
+        store_in: TransposedForwardTag,
+        data: ScalarTag,
+    },
+    DeserializeForwarded {
+        store_in: ReceivedForwardTag,
+        data: TransposedForwardTag,
+        serde_adapter: SerdeAdapter<SP::WireFormat>,
+        make: MakeCollected<SP>,
         on_error: OnError,
     },
 }
 
+fn split_args(args: &[AnyTag]) -> (Vec<ScalarTag>, Vec<MappingTag>) {
+    let mut scalars = Vec::new();
+    let mut mappings = Vec::new();
+    for arg in args {
+        match arg {
+            AnyTag::Scalar(tag) => scalars.push(tag.clone()),
+            AnyTag::Mapping(tag) => mappings.push(tag.clone()),
+        }
+    }
+    (scalars, mappings)
+}
+
 impl<SP: SessionParameters> MappingRule<SP> {
-    pub fn new_compute(node: &ComputeMapping<SP>, possible_ids: &BTreeSet<SP::Verifier>, on_error: OnError) -> Self {
-        let dependencies_condition =
-            ScalarConditionWithState::new(ScalarCondition::from_dependencies(&node.dependencies));
-        let scalar_condition = ScalarConditionWithState::new(ScalarCondition::from_compute_mapping(node));
-        let element_condition =
-            ElementConditionWithState::new(ElementCondition::from_compute_mapping(node), possible_ids);
-
-        let arg_tags = node
-            .args
-            .iter()
-            .map(|(name, arg)| {
-                let arg = arg.store_in().to_owned();
-                (name.clone(), arg)
-            })
-            .collect();
-
-        Self {
-            dependencies_condition,
-            scalar_condition,
-            element_condition,
-            kind: MappingRuleKind::Compute {
-                store_in: node.store_in.clone(),
-                function: node.function(),
-                args: arg_tags,
-                on_error,
-            },
+    /// If this rule computes `tag`, replaces its function with `map(function)` and returns `true`.
+    #[cfg(feature = "dev")]
+    pub fn replace_function(
+        &mut self,
+        tag: &ComputedMappingTag,
+        map: &mut dyn FnMut(MappingFunction<SP>) -> MappingFunction<SP>,
+    ) -> bool {
+        match &mut self.kind {
+            MappingRuleKind::Compute { store_in, function, .. } if store_in == tag => {
+                *function = map(function.clone());
+                true
+            }
+            _ => false,
         }
     }
 
-    pub fn new_serialize_and_sign(node: &SerializeAndSignDM<SP>, possible_ids: &BTreeSet<SP::Verifier>) -> Self {
-        let dependencies_condition = ScalarConditionWithState::new(ScalarCondition::empty());
-        let scalar_condition = ScalarConditionWithState::new(ScalarCondition::from_serialize_and_sign_dm(node));
-        let element_condition =
-            ElementConditionWithState::new(ElementCondition::from_serialize_and_sign(node), possible_ids);
+    fn new(
+        kind: MappingRuleKind<SP>,
+        scalars: Vec<ScalarTag>,
+        mappings: Vec<MappingTag>,
+        dependencies: Vec<ScalarTag>,
+        possible_ids: &BTreeSet<SP::Verifier>,
+    ) -> Self {
         Self {
-            dependencies_condition,
-            scalar_condition,
-            element_condition,
-            kind: MappingRuleKind::SerializeAndSign {
-                store_in: node.store_in.clone(),
-                function: node.function.clone(),
-                data: node.data.store_in().to_owned(),
-                message_name: node.message_name.clone(),
-                serde_adapter: node.serde_adapter.clone(),
-            },
+            dependencies_condition: ScalarConditionWithState::new(ScalarCondition::all_of(dependencies)),
+            scalar_condition: ScalarConditionWithState::new(ScalarCondition::all_of(scalars)),
+            element_condition: ElementConditionWithState::new(ElementCondition::all_of(mappings), possible_ids),
+            kind,
         }
     }
 
-    pub fn new_deserialize(
-        node: &DeserializeAndCheck<SP>,
-        expected_senders: BTreeSet<SP::Verifier>,
+    pub fn new_compute(
+        store_in: ComputedMappingTag,
+        function: MappingFunction<SP>,
+        args: Vec<AnyTag>,
+        dependencies: Vec<ScalarTag>,
         possible_ids: &BTreeSet<SP::Verifier>,
         on_error: OnError,
     ) -> Self {
-        let dependencies_condition = ScalarConditionWithState::new(ScalarCondition::empty());
-        let scalar_condition = ScalarConditionWithState::new(ScalarCondition::empty());
-        let element_condition =
-            ElementConditionWithState::new(ElementCondition::from_deserialize_and_check(node), possible_ids);
-        Self {
-            dependencies_condition,
-            scalar_condition,
-            element_condition,
-            kind: MappingRuleKind::Deserialize {
-                store_in: node.store_in.clone(),
-                function: node.function.clone(),
-                data: node.data.as_ref().store_in.clone(),
-                serde_adapter: node.serde_adapter.clone(),
-                expected_senders,
-                on_error,
-            },
-        }
+        let (scalars, mappings) = split_args(&args);
+        let kind = MappingRuleKind::Compute {
+            store_in,
+            function,
+            args,
+            on_error,
+        };
+        Self::new(kind, scalars, mappings, dependencies, possible_ids)
+    }
+
+    pub fn new_serialize_and_sign(
+        store_in: LocalSignedDMTag,
+        data: MappingTag,
+        message_name: FullName,
+        serde_adapter: SerdeAdapter<SP::WireFormat>,
+        possible_ids: &BTreeSet<SP::Verifier>,
+    ) -> Self {
+        let mappings = Vec::from([data.clone()]);
+        let kind = MappingRuleKind::SerializeAndSign {
+            store_in,
+            data,
+            message_name,
+            serde_adapter,
+        };
+        Self::new(kind, Vec::new(), mappings, Vec::new(), possible_ids)
+    }
+
+    pub fn new_deserialize(
+        data: RemoteSignedTag,
+        serde_adapter: SerdeAdapter<SP::WireFormat>,
+        is_direct: bool,
+        dependencies: Vec<ScalarTag>,
+        possible_ids: &BTreeSet<SP::Verifier>,
+        on_error: OnError,
+    ) -> Self {
+        let mappings = Vec::from([data.clone().into()]);
+        let kind = MappingRuleKind::Deserialize {
+            store_in: data.to_received(),
+            data,
+            serde_adapter,
+            expected_senders: possible_ids.clone(),
+            is_direct,
+            on_error,
+        };
+        Self::new(kind, Vec::new(), mappings, dependencies, possible_ids)
+    }
+
+    pub fn new_check_forwarded(
+        store_in: VerifiedForwardTag,
+        data: ReceivedTag,
+        original_label: FullName,
+        senders: BTreeSet<SP::Verifier>,
+        possible_ids: &BTreeSet<SP::Verifier>,
+        on_error: OnError,
+    ) -> Self {
+        let mappings = Vec::from([data.clone().into()]);
+        let kind = MappingRuleKind::CheckForwarded {
+            store_in,
+            data,
+            original_label,
+            senders,
+            on_error,
+        };
+        Self::new(kind, Vec::new(), mappings, Vec::new(), possible_ids)
+    }
+
+    pub fn new_transpose(
+        store_in: TransposedForwardTag,
+        data: ScalarTag,
+        possible_ids: &BTreeSet<SP::Verifier>,
+    ) -> Self {
+        let scalars = Vec::from([data.clone()]);
+        let kind = MappingRuleKind::TransposeForwarded { store_in, data };
+        Self::new(kind, scalars, Vec::new(), Vec::new(), possible_ids)
+    }
+
+    pub fn new_deserialize_forwarded(
+        store_in: ReceivedForwardTag,
+        data: TransposedForwardTag,
+        serde_adapter: SerdeAdapter<SP::WireFormat>,
+        make: MakeCollected<SP>,
+        possible_ids: &BTreeSet<SP::Verifier>,
+        on_error: OnError,
+    ) -> Self {
+        let mappings = Vec::from([data.clone().into()]);
+        let kind = MappingRuleKind::DeserializeForwarded {
+            store_in,
+            data,
+            serde_adapter,
+            make,
+            on_error,
+        };
+        Self::new(kind, Vec::new(), mappings, Vec::new(), possible_ids)
     }
 
     pub fn update_with_scalar_ready(&mut self, tag: &ScalarTag) {
@@ -365,32 +537,65 @@ impl<SP: SessionParameters> MappingRule<SP> {
             }),
             MappingRuleKind::SerializeAndSign {
                 store_in,
-                function,
                 data,
                 message_name,
                 serde_adapter,
             } => Action::ComputeSerializeAndSignElement(ComputeSerializeAndSignElementAction {
                 store_in: store_in.clone(),
                 index: id,
-                function: function.clone(),
                 data: data.clone(),
                 message_name: message_name.clone(),
                 serde_adapter: serde_adapter.clone(),
             }),
             MappingRuleKind::Deserialize {
                 store_in,
-                function,
                 data,
                 serde_adapter,
                 expected_senders,
+                is_direct,
                 on_error,
             } => Action::ComputeDeserializeElement(ComputeDeserializeElementAction {
                 store_in: store_in.clone(),
                 index: id,
-                function: function.clone(),
                 data: data.clone(),
                 serde_adapter: serde_adapter.clone(),
                 expected_senders: expected_senders.clone(),
+                is_direct: *is_direct,
+                on_error: on_error.clone(),
+            }),
+            MappingRuleKind::CheckForwarded {
+                store_in,
+                data,
+                original_label,
+                senders,
+                on_error,
+            } => Action::CheckForwarded(CheckForwardedAction {
+                store_in: store_in.clone(),
+                index: id,
+                data: data.clone(),
+                original_label: original_label.clone(),
+                senders: senders.clone(),
+                on_error: on_error.clone(),
+            }),
+            MappingRuleKind::TransposeForwarded { store_in, data } => {
+                Action::TransposeForwarded(TransposeForwardedAction {
+                    store_in: store_in.clone(),
+                    index: id,
+                    data: data.clone(),
+                })
+            }
+            MappingRuleKind::DeserializeForwarded {
+                store_in,
+                data,
+                serde_adapter,
+                make,
+                on_error,
+            } => Action::DeserializeForwarded(DeserializeForwardedAction {
+                store_in: store_in.clone(),
+                index: id,
+                data: data.clone(),
+                serde_adapter: serde_adapter.clone(),
+                make: *make,
                 on_error: on_error.clone(),
             }),
         }
@@ -407,16 +612,13 @@ pub(super) struct SendBCRule<SP: SessionParameters> {
 }
 
 impl<SP: SessionParameters> SendBCRule<SP> {
-    pub fn new(node: &SendBC<SP>) -> Self {
-        let dependencies_condition =
-            ScalarConditionWithState::new(ScalarCondition::from_dependencies(&node.dependencies));
-        let scalar_condition = ScalarConditionWithState::new(ScalarCondition::from_broadcast_message(node));
+    pub fn new(to_send: LocalSignedBCTag, destinations: BTreeSet<SP::Verifier>, dependencies: Vec<ScalarTag>) -> Self {
         Self {
-            dependencies_condition,
-            scalar_condition,
-            store_in: node.store_in.clone(),
-            to_send: node.data.as_ref().store_in.clone(),
-            destinations: node.destinations.clone(),
+            dependencies_condition: ScalarConditionWithState::new(ScalarCondition::all_of(dependencies)),
+            scalar_condition: ScalarConditionWithState::new(ScalarCondition::all_of([to_send.clone().into()])),
+            store_in: to_send.to_broadcast_message_sent(),
+            to_send,
+            destinations,
         }
     }
 
@@ -447,16 +649,15 @@ pub(super) struct SendDMRule<SP: SessionParameters> {
 }
 
 impl<SP: SessionParameters> SendDMRule<SP> {
-    pub fn new(node: &SendDM<SP>, possible_ids: &BTreeSet<SP::Verifier>) -> Self {
-        let dependencies_condition =
-            ScalarConditionWithState::new(ScalarCondition::from_dependencies(&node.dependencies));
-        let element_condition =
-            ElementConditionWithState::new(ElementCondition::from_direct_message(node), possible_ids);
+    pub fn new(to_send: LocalSignedDMTag, dependencies: Vec<ScalarTag>, possible_ids: &BTreeSet<SP::Verifier>) -> Self {
         Self {
-            dependencies_condition,
-            element_condition,
-            store_in: node.store_in.clone(),
-            to_send: node.data.as_ref().store_in.clone(),
+            dependencies_condition: ScalarConditionWithState::new(ScalarCondition::all_of(dependencies)),
+            element_condition: ElementConditionWithState::new(
+                ElementCondition::all_of([to_send.clone().into()]),
+                possible_ids,
+            ),
+            store_in: to_send.to_direct_message_sent(),
+            to_send,
         }
     }
 
@@ -500,16 +701,21 @@ impl<SP: SessionParameters> Display for ScalarRule<SP> {
                 args,
             } => writeln!(
                 f,
-                "  {store_in} = {function}({})",
-                args.values().map(ToString::to_string).join(", ")
+                "  {store_in} = {function:?}({})",
+                args.iter().map(ToString::to_string).join(", ")
             ),
-            ScalarRuleKind::SerializeAndSign {
-                store_in,
-                function,
-                data,
-                ..
-            } => writeln!(f, "{store_in} = {function}({data})"),
-            ScalarRuleKind::Merge { store_in, left, right } => writeln!(f, "  {store_in} = {left} | {right}"),
+            ScalarRuleKind::ForkOutput { store_in, fork, side } => {
+                writeln!(f, "  {store_in} = {fork}.{side:?}")
+            }
+            ScalarRuleKind::SerializeAndSign { store_in, data, .. } => {
+                writeln!(f, "  {store_in} = serialize-and-sign({data})")
+            }
+            ScalarRuleKind::Merge {
+                store_in, left, right, ..
+            } => writeln!(f, "  {store_in} = {left} | {right}"),
+            ScalarRuleKind::FirstOf { store_in, left, right } => {
+                writeln!(f, "  {store_in} = first-of({left}, {right})")
+            }
         }
     }
 }
@@ -522,7 +728,7 @@ impl<SP: SessionParameters> Display for CollectRule<SP> {
         if !self.quorum_condition.is_satisfied() {
             writeln!(f, "if {}", self.quorum_condition)?;
         }
-        writeln!(f, "  {} = collect({})", self.store_in, self.values)
+        writeln!(f, "  {} = collect({})", self.store_in, self.read_from)
     }
 }
 
@@ -534,8 +740,8 @@ impl<SP: SessionParameters> Display for MappingRule<SP> {
         if !self.scalar_condition.is_satisfied() {
             writeln!(f, "if {}", self.scalar_condition)?;
         }
-        writeln!(f, "if {})", self.element_condition)?;
-        writeln!(f, "  {}", self.kind)
+        writeln!(f, "if {}", self.element_condition)?;
+        write!(f, "  {}", self.kind)
     }
 }
 
@@ -549,21 +755,16 @@ impl<SP: SessionParameters> Display for MappingRuleKind<SP> {
                 ..
             } => writeln!(
                 f,
-                "{store_in} = {function}({})",
-                args.values().map(ToString::to_string).join(", ")
+                "{store_in} = {function:?}({})",
+                args.iter().map(ToString::to_string).join(", ")
             ),
-            Self::SerializeAndSign {
-                store_in,
-                function,
-                data,
-                ..
-            } => writeln!(f, "{store_in} = {function}({data})"),
-            Self::Deserialize {
-                store_in,
-                function,
-                data,
-                ..
-            } => writeln!(f, "{store_in} = {function}({data})"),
+            Self::SerializeAndSign { store_in, data, .. } => writeln!(f, "{store_in} = serialize-and-sign({data})"),
+            Self::Deserialize { store_in, data, .. } => writeln!(f, "{store_in} = deserialize-and-check({data})"),
+            Self::CheckForwarded { store_in, data, .. } => writeln!(f, "{store_in} = check-forwarded({data})"),
+            Self::TransposeForwarded { store_in, data } => writeln!(f, "{store_in} = transpose-forwarded({data})"),
+            Self::DeserializeForwarded { store_in, data, .. } => {
+                writeln!(f, "{store_in} = deserialize-and-check-forwarded({data})")
+            }
         }
     }
 }
@@ -585,7 +786,7 @@ impl<SP: SessionParameters> Display for SendDMRule<SP> {
         if !self.dependencies_condition.is_satisfied() {
             writeln!(f, "if {}", self.dependencies_condition)?;
         }
-        writeln!(f, "if {})", self.element_condition)?;
+        writeln!(f, "if {}", self.element_condition)?;
         writeln!(f, "  {} = direct_message({})", self.store_in, self.to_send)
     }
 }

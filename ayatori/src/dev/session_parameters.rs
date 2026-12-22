@@ -8,7 +8,7 @@ use signature::{
         array::typenum,
         {self},
     },
-    rand_core::{CryptoRng, TryCryptoRng},
+    rand_core::{CryptoRng, SeedableRng, TryCryptoRng},
 };
 
 use crate::traits::{SessionParameters, WireFormat};
@@ -133,7 +133,7 @@ impl digest::OutputSizeUser for TestHasher {
 #[derive_where::derive_where(Debug, Clone, Copy)]
 pub struct TestSessionParams<F, R>(core::marker::PhantomData<fn() -> (F, R)>);
 
-impl<F: WireFormat, R: CryptoRng + 'static> SessionParameters for TestSessionParams<F, R> {
+impl<F: WireFormat, R: CryptoRng + SeedableRng + 'static> SessionParameters for TestSessionParams<F, R> {
     type Signer = TestSigner;
     type Verifier = TestVerifier;
     type Signature = TestSignature<Self::Digest>;
