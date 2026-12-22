@@ -48,24 +48,24 @@ Consider a simple distributed RNG protocol written in this chapter's notation.
 `all_parties` is the set of all participants (including the node itself), `*x` is a (shared) message label.
 
 ```ignore
-my_x     = sf_rng(secret-data)                   // S: our random contribution
+my_x     = sf_rng(private-data)                  // S: our random contribution
 sent_x   = send(*x, my_x, all_parties)           // D: "we have sent it"
 x        = receive(*x)                           // M: id -> the value received from id
-x_valid  = mf_check_range(public-data, x)        // M: id -> x[id], if it is in range
+x_valid  = mf_check_range(shared-data, x)        // M: id -> x[id], if it is in range
 xs       = collect(x_valid, all_parties)         // S: { id -> x_valid[id] for id in all_parties }
-result   = sf_sum(public-data, xs) when sent_x   // S: the output
+result   = sf_sum(shared-data, xs) when sent_x   // S: the output
 ```
 
 Things to note:
 
-- `secret-data` provides our RNG, `public-data` provides the modulus. Both are leaves of the graph.
+- `private-data` provides our RNG, `shared-data` provides the modulus. Both are leaves of the graph.
 - `x` and `x_valid` are *mappings*: they hold one value per party. `mf_check_range` is called separately for each party, as soon as that party's message arrives.
 - The set of parties for which `x` and `x_valid` are computed is not stated where they are defined.
   It is determined by the `collect` node downstream that asks for all of `all_parties`.
 - `collect` turns the mapping into a single scalar once every party in `all_parties` is present.
 - `when sent_x` is a *dependency*: `result` does not use the value of `sent_x`, but is not computed until `sent_x` is available (that is, until our own contribution has been sent out).
 - If `mf_check_range` fails for some `id`, the failure is caused by the message party `id` sent, so it can be blamed on `id`.
-  Moreover, since the message is signed and the check only depends on public data, anyone can re-run the check on that message and confirm the blame.
+  Moreover, since the message is signed and the check only depends on shared data, anyone can re-run the check on that message and confirm the blame.
   We will say that the graph of `x_valid` and nodes leading to it is **provable** (`Prov[M]`), and the rest of the chapter makes this precise. (In fact, the whole graph of `result` is provable as well)
 
 
@@ -115,9 +115,9 @@ On the receiving side, a label is received by at most one node (`receive` or `re
 
 The leaves of the graph are of two kinds (apart from `receive` nodes, which are also leaves, but take their values from the network):
 
-- **`public-data`**: the public inputs of the protocol, known to and identical for all parties (e.g. the set of participants, the curve parameters, a public key being re-shared).
+- **`shared-data`**: the shared inputs of the protocol, known to and identical for all parties (e.g. the set of participants, the curve parameters, a public key being re-shared).
   These are also assumed to be available at a later time if one needs to verify an evidence of malicious behavior generated while running the protocol.
-- **`secret-data`**: inputs that are known only to this party, such as its key share
+- **`private-data`**: inputs that are known only to this party, such as its key share
   or its random number generator.
 
 
@@ -213,10 +213,10 @@ Continuing the first example (`x` are the received contributions, `xs` their col
 
 ```ignore
 ok | bad = fork_check(xs)                          // Left if xs is valid, Right otherwise
-proof    = sf_prove(secret-data) when bad
+proof    = sf_prove(private-data) when bad
 sent_proof = send(*proof, proof, all_parties)
 proofs   = receive(*proof)
-verified = mf_verify(public-data, x, proofs) when bad  // fails for id if id's proof of x[id] is invalid
+verified = mf_verify(shared-data, x, proofs) when bad  // fails for id if id's proof of x[id] is invalid
 all_ok   = collect(verified, all_parties)
 resolved = sf_resolve(all_ok) when sent_proof        // all proofs are valid: a spurious error
 result   = merge(ok, resolved)
@@ -316,7 +316,7 @@ A function may fail. What matters for the formalism is *who can be blamed* for a
 - **Attributable**: every failure can be blamed on a specific party.
   The party detecting the failure is convinced, but may not be able to convince anyone else.
   Example: a party sends us a decryption key that does not decrypt the ciphertext *it sent only to us*: we know it is at fault, but a third party only has our word for what the ciphertext was.
-- **Provable**: the failure is attributable, and the party detecting it can also produce **evidence**: a self-contained piece of data that anyone, given only the evidence and the `public-data`, can check to confirm that the blamed party is at fault.
+- **Provable**: the failure is attributable, and the party detecting it can also produce **evidence**: a self-contained piece of data that anyone, given only the evidence and the `shared-data`, can check to confirm that the blamed party is at fault.
   In practice the evidence consists of the blamed party's signed messages, and verification consists of re-running the part of the graph that led to the failure and checking that it fails again.
 
 ### User-defined functions by failure kind
@@ -342,16 +342,16 @@ We write the class with the node type in brackets, e.g. `Prov[M]` is "a mapping 
 Two properties of a node determine its class:
 
 - **What failures can occur in its subgraph**: none, only provable ones, only attributable ones, or possibly unattributable ones.
-- **Whether its value is reproducible.** Here *reproducible* has a specific meaning: a third party can recompute the value using only the public data and the messages of **a single party**.
+- **Whether its value is reproducible.** Here *reproducible* has a specific meaning: a third party can recompute the value using only the shared data and the messages of **a single party**.
   This is what a verifier needs in order to re-run a failed `MF-A` function for party `id` from the evidence, which consists of `id`'s messages only.
-  A value is not reproducible if it depends on our secret data, or on messages from more than one party (which is what `collect` produces).
+  A value is not reproducible if it depends on our private data, or on messages from more than one party (which is what `collect` produces).
 
 The classes are:
 
 - `Pub[]` (**public**): no failure can occur in the subgraph, and the value is reproducible.
-  Since every message from another party can be invalid, such a node can only be computed from `public-data`.
-  Anything computed purely from public data could also have been computed before the protocol started, so in practice `Pub` nodes are mostly the public data itself.
-- `Prov[]` (**provable**): every failure that can occur in the subgraph can be attributed to a specific party, with evidence that a third party can verify given the public data; and the value is reproducible.
+  Since every message from another party can be invalid, such a node can only be computed from `shared-data`.
+  Anything computed purely from shared data could also have been computed before the protocol started, so in practice `Pub` nodes are mostly the shared data itself.
+- `Prov[]` (**provable**): every failure that can occur in the subgraph can be attributed to a specific party, with evidence that a third party can verify given the shared data; and the value is reproducible.
 - `Opq[]` (**opaque**: provable, but not reproducible): every failure in the subgraph is provable, but the value is not reproducible (a verifier cannot see through it to recompute it).
   The node stays provable only as long as nothing fallible is built on top of it: if a later function fails because of this value, a verifier cannot re-run that function, because it cannot recompute its input.
 - `Att[]` (**attributable**): every failure that can occur can be attributed to a specific party, but for some of them we cannot construct evidence that a third party can verify.
@@ -457,9 +457,9 @@ In the error-round example above, assuming `fork_check`, `sf_prove` and `sf_reso
 
 ```ignore
 ok | bad   = fork_check(xs)                               // Opq[S], Opq[S]
-proof      = sf_prove(secret-data) when bad               // Opq[S]
+proof      = sf_prove(private-data) when bad              // Opq[S]
 sent_proof = send(*proof, proof, all_parties)             // fail(Opq) = Prov -> Prov[D]
-verified   = mf_verify(public-data, x, proofs) when bad   // MF-A, Weakest = Prov, fail(bad) = Prov -> Prov[M]
+verified   = mf_verify(shared-data, x, proofs) when bad   // MF-A, Weakest = Prov, fail(bad) = Prov -> Prov[M]
 all_ok     = collect(verified, all_parties)               // Opq[S]
 resolved   = sf_resolve(all_ok) when sent_proof           // Opq[S]
 result     = merge(ok, resolved)                          // Opq[S]
@@ -504,8 +504,8 @@ How that is achieved (with signatures) is the subject of the next chapter.
 ### Leaves
 
 ```ignore
-public-data is Pub[S]
-secret-data is Opq[S]
+shared-data is Pub[S]
+private-data is Opq[S]
 ```
 Public data is known to every verifier. Secret data cannot fail, but a verifier does not have it,
 so anything fallible computed from it cannot be proven.
@@ -516,12 +516,12 @@ Annotating the RNG example from the beginning of the chapter, assuming `sf_rng` 
 infallible and `mf_check_range` is `MF-A`:
 
 ```ignore
-my_x    = sf_rng(secret-data)                            // SF-Inf,  Weakest = Opq   -> Opq[S]
+my_x    = sf_rng(private-data)                           // SF-Inf,  Weakest = Opq   -> Opq[S]
 sent_x  = send(*x, my_x, all_parties)                    // send,    fail(Opq)       -> Prov[D]
 x       = receive(*x)                                    //                          -> Prov[M]
-x_valid = mf_check_range(public-data, x)                 // MF-A,    Weakest = Prov  -> Prov[M]
+x_valid = mf_check_range(shared-data, x)                 // MF-A,    Weakest = Prov  -> Prov[M]
 xs      = collect(x_valid, all_parties)                  // collect, Weakest = Prov  -> Opq[S]
-result  = sf_sum(public-data, xs) when sent_x            // SF-Inf,  Weakest = Opq   -> Opq[S]
+result  = sf_sum(shared-data, xs) when sent_x            // SF-Inf,  Weakest = Opq   -> Opq[S]
 ```
 The output is `Opq[S]`: every failure that can happen in this protocol is provable.
 If instead `sf_sum` could fail with an attributable error (say, if it checked something across all

@@ -17,7 +17,7 @@ Each protocol execution (session) gets a session ID, which must be unique at lea
 It is created by the user and passed to the protocol executor, either:
 
 - randomly (`SessionId::random`, available only with the `dev` feature, since one party choosing a random ID for everyone defeats the purpose of a distributed protocol), or
-- deterministically, from a hash of some external data (`SessionId::from_seed`), e.g. a block hash combined with the public inputs and the identities of the parties.
+- deterministically, from a hash of some external data (`SessionId::from_seed`), e.g. a block hash combined with the shared inputs and the identities of the parties.
   The seed must not be reused, and should not be predictable in advance.
 
 The session ID is included in the metadata of every signed value (see [Sending messages](#sending-messages)).
@@ -48,7 +48,7 @@ This is done via storage name tags, assisted by type restrictions in the Rust AP
 An explicit name needs to be provided for:
 
 - nodes executing user-supplied `SF`, `MF` and `Fork` functions (a fork takes three names: one for the function itself, and one for each of its outputs);
-- protocol inputs (`public_input`, `secret_input`);
+- protocol inputs (`shared_input`, `private_input`);
 - message channels (the message label, which is used both for the storage slots and in the message metadata);
 - `collect` nodes, but only if the same mapping is collected more than once (`collect_into(disambiguator, ...)`);
 - nested protocols (`with_prefix(prefix, ...)`, see [Nested protocols](#nested-protocols)).
@@ -108,20 +108,20 @@ The guarantee is: **if all the explicit names listed above are distinct within a
 - Nested protocols are separated by their prefixes, so the requirement only applies within a single `with_prefix` call (or the top level of `Protocol::build`).
 
 The requirement itself is checked when the graph is turned into rules: if two different nodes end up with the same slot, or two outgoing (or two incoming) messages have the same label, building the session fails.
-The only exception is secret input leaves (and the RNG): several nodes standing for the same input share its slot.
-Public inputs carry their values, given when the graph is built, so two public inputs with the same name are rejected.
+The only exception is private input leaves (including the RNG): several nodes standing for the same input share its slot.
+Public inputs carry their values, given when the graph is built, so two shared inputs with the same name are rejected.
 
 ### Nested protocols
 
 A nested protocol is just a function building a part of the graph from the nodes passed to it.
 `with_prefix(prefix, || ...)` calls it and adds `prefix` to the full name of every node created during the call (including message labels, so `label` becomes `prefix/label` in the metadata of the messages it sends and expects); the nodes created before the call, such as the arguments, are not affected.
 So two calls of the same function with different prefixes never clash, and neither do their messages.
-The secret inputs created inside get prefixed too, so the protocol has to provide them under the full name (`prefix/name`).
+The private inputs created inside get prefixed too, so the protocol has to provide them under the full name (`prefix/name`).
 
 
 ## Randomness
 
-In the [previous chapter](./formalism.md) the RNG is part of `secret-data`: an `Opq[S]` leaf that functions take as an ordinary scalar argument, such as `sf_rng(secret-data)`.
+In the [previous chapter](./formalism.md) the RNG is part of `private-data`: an `Opq[S]` leaf that functions take as an ordinary scalar argument, such as `sf_rng(private-data)`.
 This silently assumes that every function using it (including every call of a mapping function with different IDs) gets randomness of its own, as if the RNG were seeded anew on every use.
 An ordinary scalar node does not behave like that: it has one value, stored in its slot once and passed by reference to every function that uses it.
 Several functions sharing one RNG state would need mutable access to it, which would force them to run one after another and make the results depend on the order in which they run.
@@ -153,14 +153,14 @@ Because of the different value semantics, the RNG node is restricted compared to
 `send(*label, s, parties)` (a shared message) expands into two nodes internally:
 
 ```ignore
-signed-shared-local|label = serialize-and-sign-scalar(secret-data, label, parties, s)
+signed-shared-local|label = serialize-and-sign-scalar(private-data, label, parties, s)
 sent-shared|label         = send-signed-shared(signed-shared-local|label, parties)
 ```
 
 `send(@label, m, parties)` (personal messages) expands into three:
 
 ```ignore
-signed-personal-local|label = serialize-and-sign-mapping(secret-data, label, m)
+signed-personal-local|label = serialize-and-sign-mapping(private-data, label, m)
 sent-personal|label         = send-signed-personal(signed-personal-local|label)
 sent-all|label              = send_all(sent-personal|label, parties)
 ```
@@ -207,7 +207,7 @@ A message coming from a party is a list of signed values (produced as described 
 On reception, the user associates a **message ID** with it (e.g. `MessageId::random`) and passes it to `ayatori` along with the message.
 If there is anything wrong with a value that is not a provable failure (e.g. a wrong session ID, or a signature mismatch), that message ID will be reported back to the user, who may or may not be able to act on it, depending on the transport layer (for example, if the transport authenticates the connection, the sending party can be blamed for a bad message).
 
-<!-- TODO: we need to expose a function that would allow the user to implement an external proof of such a failure: that is, the user should be able to create a "verification-only" session (using only public data) and pass it the offending message, getting the same error in response. -->
+<!-- TODO: we need to expose a function that would allow the user to implement an external proof of such a failure: that is, the user should be able to create a "verification-only" session (using only shared data) and pass it the offending message, getting the same error in response. -->
 
 The process goes as follows.
 
@@ -258,10 +258,10 @@ where `kind` is the kind of the label (shared or personal), fixed at build time,
 
 ### Evidence verification
 
-A third party verifying the evidence of a provable failure needs only the session ID and the public data:
+A third party verifying the evidence of a provable failure needs only the session ID and the shared data:
 
 - for conflicting values: both signatures are correct, both values are signed by the accused party, have the same label and the same session ID, and different payloads;
-- for a failure of an `MF-A` function (including `deserialize-and-check`): the signed values are correct, signed by the accused party, and belong to the session; then the verifier builds the graph for the party that reported the failure, takes the part of it the failed node is computed from (its arguments, recursively, ignoring dependencies, which only affect *when* something is computed), runs it on the signed values and the public inputs, and checks that the failed node fails for the accused party.
+- for a failure of an `MF-A` function (including `deserialize-and-check`): the signed values are correct, signed by the accused party, and belong to the session; then the verifier builds the graph for the party that reported the failure, takes the part of it the failed node is computed from (its arguments, recursively, ignoring dependencies, which only affect *when* something is computed), runs it on the signed values and the shared inputs, and checks that the failed node fails for the accused party.
 
 
 ## Forwarding
