@@ -14,8 +14,8 @@ fn sample_nonce<SP: SessionParameters>(rng: &mut SP::Rng, _args: &Args<SP>) -> R
 }
 
 fn commit_to_value<SP: SessionParameters>(args: &Args<SP>) -> Result<u64, UnattributableError> {
-    let b = args.get::<u64>("b")?;
-    let r = args.get::<u64>("r")?;
+    let b = args.get::<u64>(0)?;
+    let r = args.get::<u64>(1)?;
     Ok(b + r)
 }
 
@@ -23,9 +23,9 @@ fn verify_commitment<SP: SessionParameters>(
     _id: &SP::Verifier,
     args: &Args<SP>,
 ) -> Result<(), MaybeAttributableError<SenderError>> {
-    let b = args.get::<u64>("b")?;
-    let r = args.get::<u64>("r")?;
-    let c = args.get::<u64>("c")?;
+    let b = args.get::<u64>(1)?;
+    let r = args.get::<u64>(2)?;
+    let c = args.get::<u64>(0)?;
     if b + r == *c {
         Ok(())
     } else {
@@ -34,7 +34,7 @@ fn verify_commitment<SP: SessionParameters>(
 }
 
 fn gen_output<SP: SessionParameters>(args: &Args<SP>) -> Result<u64, UnattributableError> {
-    let bs = args.get_map::<u64>("b")?;
+    let bs = args.get_map::<u64>(0)?;
     Ok(bs.values().copied().sum())
 }
 
@@ -80,7 +80,7 @@ impl<SP: SessionParameters> ComposableProtocol<SP> for TestProtocol {
         let all_parties = build_data;
         let my_b = compute_scalar_with_rng("my_b", sample_value, &[]);
         let my_r = compute_scalar_with_rng("my_r", sample_nonce, &[]);
-        let my_c = compute_scalar("my_c", commit_to_value, &[("b", (&my_b).into()), ("r", (&my_r).into())]);
+        let my_c = compute_scalar("my_c", commit_to_value, &[(&my_b).into(), (&my_r).into()]);
         let c_broadcasted = message_c_out.send(&my_c, build_data.ids());
         let c = message_c_in.receive();
         let all_c = collect(&c, all_parties).with_dependency(&c_broadcasted);
@@ -91,13 +91,13 @@ impl<SP: SessionParameters> ComposableProtocol<SP> for TestProtocol {
         let hash_correct = compute_mapping_sender_fallible(
             "hash_correct",
             verify_commitment,
-            &[("c", (&c).into()), ("b", (&b).into()), ("r", (&r).into())],
+            &[(&c).into(), (&b).into(), (&r).into()],
         );
         let all_hash_correct = collect(&hash_correct, all_parties)
             .with_dependency(&b_broadcasted)
             .with_dependency(&r_broadcasted);
         let all_b = collect(&b, all_parties);
-        Ok(compute_scalar("output", gen_output, &[("b", (&all_b).into())]).with_dependency(&all_hash_correct))
+        Ok(compute_scalar("output", gen_output, &[(&all_b).into()]).with_dependency(&all_hash_correct))
     }
 }
 

@@ -13,7 +13,7 @@ fn verify<SP: SessionParameters>(
     id: &SP::Verifier,
     args: &Args<SP>,
 ) -> Result<(), MaybeAttributableError<SenderError>> {
-    let x = args.get::<u64>("x")?;
+    let x = args.get::<u64>(0)?;
     // TODO (#9): since we're sending a message to ourself too, we need to account for that.
     // When short-circuiting is implemented, this function won't be called at all if `id == args.my_id()`.
     if id == args.my_id() || *x == 1 {
@@ -24,7 +24,7 @@ fn verify<SP: SessionParameters>(
 }
 
 fn gen_output<SP: SessionParameters>(args: &Args<SP>) -> Result<u64, UnattributableError> {
-    let xs = args.get_map::<u64>("x")?;
+    let xs = args.get_map::<u64>(0)?;
     Ok(xs.values().copied().sum())
 }
 
@@ -74,10 +74,10 @@ impl<SP: SessionParameters> ComposableProtocol<SP> for TestProtocol {
         // This means that in the test where we make one node send out incorrect values,
         // it will be able to correctly finish while the others won't.
         let x_correct =
-            compute_mapping_sender_fallible("x_correct", verify, &[("x", (&x).into())]).with_dependency(&x_broadcasted);
+            compute_mapping_sender_fallible("x_correct", verify, &[(&x).into()]).with_dependency(&x_broadcasted);
         let all_x_correct = collect(&x_correct, all_parties);
         let all_x = collect(&x, all_parties);
-        Ok(compute_scalar("output", gen_output, &[("x", (&all_x).into())]).with_dependency(&all_x_correct))
+        Ok(compute_scalar("output", gen_output, &[(&all_x).into()]).with_dependency(&all_x_correct))
     }
 }
 

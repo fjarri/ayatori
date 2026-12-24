@@ -27,15 +27,15 @@ struct EchoMessage<SP: SessionParameters>(SignedValue<SP>);
 fn make_shards<SP: SessionParameters, T: Erasable + Serialize>(
     args: &Args<SP>,
 ) -> Result<(Scheme, FullShardSet), UnattributableError> {
-    let value = args.get::<T>("value")?;
-    let threshold = args.get::<usize>("threshold")?;
-    let receivers = args.get::<BTreeSet<SP::Verifier>>("receivers")?;
+    let value = args.get::<T>(0)?;
+    let threshold = args.get::<usize>(1)?;
+    let receivers = args.get::<BTreeSet<SP::Verifier>>(2)?;
     let (scheme, shards) = sharding::new_set::<SP::WireFormat, _>(value, receivers.len(), *threshold)?;
     Ok((scheme, shards))
 }
 
 fn make_merkle_tree<SP: SessionParameters>(args: &Args<SP>) -> Result<MerkleTree<SP::Digest>, UnattributableError> {
-    let scheme_and_shards = args.get::<(Scheme, FullShardSet)>("scheme_and_shards")?;
+    let scheme_and_shards = args.get::<(Scheme, FullShardSet)>(0)?;
     let tree = MerkleTree::new(scheme_and_shards.1.as_numbered_shards())?;
     Ok(tree)
 }
@@ -44,9 +44,9 @@ fn make_value_message<SP: SessionParameters>(
     id: &SP::Verifier,
     args: &Args<SP>,
 ) -> Result<ValueMessage<SP>, UnattributableError> {
-    let (scheme, shards) = args.get::<(Scheme, FullShardSet)>("scheme_and_shards")?;
-    let merkle_tree = args.get::<MerkleTree<SP::Digest>>("merkle_tree")?;
-    let receivers_to_indices = args.get::<BTreeMap<SP::Verifier, usize>>("receivers_to_indices")?;
+    let (scheme, shards) = args.get::<(Scheme, FullShardSet)>(0)?;
+    let merkle_tree = args.get::<MerkleTree<SP::Digest>>(1)?;
+    let receivers_to_indices = args.get::<BTreeMap<SP::Verifier, usize>>(2)?;
 
     let idx = receivers_to_indices
         .get(id)
@@ -66,8 +66,8 @@ fn make_value_message<SP: SessionParameters>(
 }
 
 fn make_echo<SP: SessionParameters>(args: &Args<SP>) -> Result<EchoMessage<SP>, UnattributableError> {
-    let message_map = args.get_map::<VerifiedValue<SP>>("value_signed")?;
-    let sender = args.get::<SP::Verifier>("sender")?;
+    let message_map = args.get_map::<VerifiedValue<SP>>(1)?;
+    let sender = args.get::<SP::Verifier>(0)?;
     let message = message_map.get(sender).ok_or_else(|| {
         RuntimeError::new(format!(
             "Sender {sender:?} is expected to be present in received messages map"
@@ -80,7 +80,7 @@ fn make_echo<SP: SessionParameters>(args: &Args<SP>) -> Result<EchoMessage<SP>, 
 fn make_receivers_to_indices<SP: SessionParameters>(
     args: &Args<SP>,
 ) -> Result<BTreeMap<SP::Verifier, usize>, UnattributableError> {
-    let receivers = args.get::<BTreeSet<SP::Verifier>>("receivers")?;
+    let receivers = args.get::<BTreeSet<SP::Verifier>>(0)?;
     let receivers_to_indices = receivers
         .iter()
         .enumerate()
@@ -96,9 +96,9 @@ struct OriginalMessage<SP: SessionParameters> {
 }
 
 fn make_original_message<SP: SessionParameters>(args: &Args<SP>) -> Result<OriginalMessage<SP>, UnattributableError> {
-    let signed_value_map = args.get_map::<VerifiedValue<SP>>("value_signed")?;
-    let message_map = args.get_map::<ValueMessage<SP>>("value")?;
-    let sender = args.get::<SP::Verifier>("sender")?;
+    let signed_value_map = args.get_map::<VerifiedValue<SP>>(1)?;
+    let message_map = args.get_map::<ValueMessage<SP>>(2)?;
+    let sender = args.get::<SP::Verifier>(0)?;
 
     let signed_value = signed_value_map.get(sender).ok_or_else(|| {
         RuntimeError::new(format!(
@@ -127,8 +127,8 @@ fn check_echo<SP: SessionParameters>(
     _id: &SP::Verifier,
     args: &Args<SP>,
 ) -> Result<CheckedEchoMessage<SP>, MaybeAttributableError<SenderError>> {
-    let sender = args.get::<SP::Verifier>("sender")?;
-    let echo = args.get::<EchoMessage<SP>>("echo")?;
+    let sender = args.get::<SP::Verifier>(0)?;
+    let echo = args.get::<EchoMessage<SP>>(1)?;
 
     if args.session_id() != echo.0.metadata().session_id() {
         return Err(SenderError::new("echo session ID is incorrect").into());
@@ -161,10 +161,10 @@ fn process_echo<SP: SessionParameters>(
     _id: &SP::Verifier,
     args: &Args<SP>,
 ) -> Result<ProcessedEchoMessage<SP>, MaybeAttributableError<ThirdPartyError<SP>>> {
-    let sender = args.get::<SP::Verifier>("sender")?;
-    let original_message = args.get::<OriginalMessage<SP>>("original_message")?;
-    let echo = args.get::<CheckedEchoMessage<SP>>("echo")?;
-    let receivers_to_indices = args.get::<BTreeMap<SP::Verifier, usize>>("receivers_to_indices")?;
+    let sender = args.get::<SP::Verifier>(0)?;
+    let original_message = args.get::<OriginalMessage<SP>>(1)?;
+    let echo = args.get::<CheckedEchoMessage<SP>>(2)?;
+    let receivers_to_indices = args.get::<BTreeMap<SP::Verifier, usize>>(3)?;
 
     let error_package = (original_message.signed_value.clone(), echo.signed_value.clone());
 
@@ -219,9 +219,9 @@ struct AssemblyError<SP: SessionParameters> {
 fn interpolate_and_check_root<SP: SessionParameters>(
     args: &Args<SP>,
 ) -> Result<(), MaybeAttributableError<ThirdPartyError<SP>>> {
-    let sender = args.get::<SP::Verifier>("sender")?;
-    let original_message = args.get::<OriginalMessage<SP>>("original_message")?;
-    let echoed_messages = args.get_map::<ProcessedEchoMessage<SP>>("processed_echos")?;
+    let sender = args.get::<SP::Verifier>(1)?;
+    let original_message = args.get::<OriginalMessage<SP>>(2)?;
+    let echoed_messages = args.get_map::<ProcessedEchoMessage<SP>>(0)?;
 
     let error_package = AssemblyError {
         original_message: original_message.signed_value.clone(),
@@ -266,8 +266,8 @@ fn verify_interpolate_and_check_root_error<SP: SessionParameters>(
 fn finalize<SP: SessionParameters, T: Erasable + for<'de> Deserialize<'de>>(
     args: &Args<SP>,
 ) -> Result<Option<T>, UnattributableError> {
-    let original_message = args.get::<OriginalMessage<SP>>("original_message")?;
-    let processed_echos = args.get_map::<ProcessedEchoMessage<SP>>("processed_echos")?;
+    let original_message = args.get::<OriginalMessage<SP>>(1)?;
+    let processed_echos = args.get_map::<ProcessedEchoMessage<SP>>(0)?;
     let value = sharding::assemble::<SP::WireFormat, T>(
         original_message.value_message.scheme,
         processed_echos.values().map(|echo| &echo.value_message.shard),
@@ -361,7 +361,7 @@ where
         let receivers_to_indices = compute_scalar(
             "receivers_to_indices",
             make_receivers_to_indices,
-            &[("receivers", (&receivers).into())],
+            &[(&receivers).into()],
         );
 
         let all_shards_sent = if is_sender {
@@ -369,25 +369,17 @@ where
             let scheme_and_shards = compute_scalar(
                 "scheme_and_shards",
                 make_shards::<SP, T>,
-                &[
-                    ("value", (to_broadcast).into()),
-                    ("threshold", (&threshold).into()),
-                    ("receivers", (&receivers).into()),
-                ],
+                &[(to_broadcast).into(), (&threshold).into(), (&receivers).into()],
             );
-            let merkle_tree = compute_scalar(
-                "merkle_tree",
-                make_merkle_tree,
-                &[("scheme_and_shards", (&scheme_and_shards).into())],
-            );
+            let merkle_tree = compute_scalar("merkle_tree", make_merkle_tree, &[(&scheme_and_shards).into()]);
 
             let value_messages = compute_mapping(
                 "value_messages",
                 make_value_message,
                 &[
-                    ("scheme_and_shards", (&scheme_and_shards).into()),
-                    ("merkle_tree", (&merkle_tree).into()),
-                    ("receivers_to_indices", (&receivers_to_indices).into()),
+                    (&scheme_and_shards).into(),
+                    (&merkle_tree).into(),
+                    (&receivers_to_indices).into(),
                 ],
             );
 
@@ -410,20 +402,16 @@ where
                 "scheme",
                 make_original_message,
                 &[
-                    ("sender", (&sender).into()),
-                    ("value_signed", (&value_signed_scalar).into()),
-                    ("value", (&value_deserialized_scalar).into()),
+                    (&sender).into(),
+                    (&value_signed_scalar).into(),
+                    (&value_deserialized_scalar).into(),
                 ],
             );
 
             let echo = compute_scalar(
                 "echo",
                 make_echo,
-                &[
-                    ("sender", (&sender).into()),
-                    ("value_signed", (&value_signed_scalar).into()),
-                    ("receivers", (&receivers).into()),
-                ],
+                &[(&sender).into(), (&value_signed_scalar).into(), (&receivers).into()],
             )
             .with_dependency(&value_deserialized_scalar);
 
@@ -433,17 +421,17 @@ where
             let echo_checked = compute_mapping_sender_fallible(
                 "echo_checked",
                 check_echo,
-                &[("sender", (&sender).into()), ("echo", (&echo_received).into())],
+                &[(&sender).into(), (&echo_received).into()],
             );
 
             let echo_processed = compute_mapping_third_party_fallible(
                 "echo_processed",
                 process_echo,
                 &[
-                    ("sender", (&sender).into()),
-                    ("original_message", (&original_message).into()),
-                    ("echo", (&echo_checked).into()),
-                    ("receivers_to_indices", (&receivers_to_indices).into()),
+                    (&sender).into(),
+                    (&original_message).into(),
+                    (&echo_checked).into(),
+                    (&receivers_to_indices).into(),
                 ],
                 verify_process_echo,
             );
@@ -459,9 +447,9 @@ where
                 "root_checked",
                 interpolate_and_check_root,
                 &[
-                    ("processed_echos", (&all_echos_to_check_root).into()),
-                    ("sender", (&sender).into()),
-                    ("original_message", (&original_message).into()),
+                    (&all_echos_to_check_root).into(),
+                    (&sender).into(),
+                    (&original_message).into(),
                 ],
                 verify_interpolate_and_check_root_error,
             );
@@ -498,10 +486,7 @@ where
             let output = compute_scalar(
                 "output",
                 finalize::<SP, T>,
-                &[
-                    ("processed_echos", (&all_echos_to_finalize).into()),
-                    ("original_message", (&original_message).into()),
-                ],
+                &[(&all_echos_to_finalize).into(), (&original_message).into()],
             )
             .with_dependency(&finalize_trigger)
             .with_dependency(&ready_sent);

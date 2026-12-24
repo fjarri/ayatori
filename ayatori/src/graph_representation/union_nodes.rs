@@ -206,11 +206,10 @@ define_node_union!(
 define_node_union!(
     /// Possible output nodes of an [`ExecutableGraph`].
     OutputNode
-    &ComputedScalarTag
-    {
-        /// A result of a scalar computation
-        ComputeScalar,
-    }
+        & ComputedScalarTag {
+            /// A result of a scalar computation
+            ComputeScalar,
+        }
 );
 
 define_node_union!(

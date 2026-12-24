@@ -10,7 +10,7 @@ fn forking_computation<SP: SessionParameters>(_args: &Args<SP>) -> Result<OneOrB
 }
 
 fn merging_computation<SP: SessionParameters>(args: &Args<SP>) -> Result<u64, UnattributableError> {
-    let one_or_both = args.get_merged::<u64, String>("x-or-y")?;
+    let one_or_both = args.get_merged::<u64, String>(0)?;
     if let OneOrBoth::Left(value) = one_or_both {
         Ok(*value)
     } else {
@@ -55,7 +55,7 @@ impl<SP: SessionParameters> ComposableProtocol<SP> for TestProtocol {
     ) -> Result<Self::OutputNode, RuntimeError> {
         let (my_x, my_y) = compute_forked_scalar("x-or-y", "my_x", "my_y", forking_computation, &[]);
         let merged = merge_scalars(&my_x, &my_y);
-        let output = compute_scalar("output", merging_computation, &[("x-or-y", (&merged).into())]);
+        let output = compute_scalar("output", merging_computation, &[(&merged).into()]);
         Ok(output)
     }
 }

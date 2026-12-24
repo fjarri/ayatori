@@ -1,7 +1,7 @@
 use alloc::{
     collections::{BTreeMap, BTreeSet},
     format,
-    string::String,
+    vec::Vec,
 };
 
 use crate::{
@@ -95,22 +95,18 @@ impl<Id: PartyId> Storage<Id> {
         }
     }
 
-    pub fn get_scalar_args(&self, tags: BTreeMap<String, ScalarTag>) -> Result<BTreeMap<String, Value>, RuntimeError> {
+    pub fn get_scalar_args(&self, tags: Vec<ScalarTag>) -> Result<Vec<Value>, RuntimeError> {
         tags.into_iter()
-            .map(|(name, tag)| self.get_scalar(&tag).map(|value| (name, value)))
-            .collect::<Result<BTreeMap<_, _>, RuntimeError>>()
+            .map(|tag| self.get_scalar(&tag))
+            .collect::<Result<Vec<_>, RuntimeError>>()
     }
 
-    pub fn get_scalar_or_mapping_args(
-        &self,
-        index: &Id,
-        tags: BTreeMap<String, AnyTag>,
-    ) -> Result<BTreeMap<String, Value>, RuntimeError> {
+    pub fn get_scalar_or_mapping_args(&self, index: &Id, tags: Vec<AnyTag>) -> Result<Vec<Value>, RuntimeError> {
         tags.into_iter()
-            .map(|(name, arg)| match arg {
-                AnyTag::Scalar(tag) => self.get_scalar(&tag).map(|value| (name.clone(), value)),
-                AnyTag::Mapping(tag) => self.get_elem(&tag, index).map(|value| (name.clone(), value)),
+            .map(|arg| match arg {
+                AnyTag::Scalar(tag) => self.get_scalar(&tag),
+                AnyTag::Mapping(tag) => self.get_elem(&tag, index),
             })
-            .collect::<Result<BTreeMap<_, _>, RuntimeError>>()
+            .collect::<Result<Vec<_>, RuntimeError>>()
     }
 }

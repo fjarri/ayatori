@@ -1,11 +1,9 @@
 use alloc::{
     collections::{BTreeMap, BTreeSet},
     format,
-    string::String,
     sync::Arc,
+    vec::Vec,
 };
-
-use itertools::Itertools;
 
 use super::{
     errors::RuntimeError,
@@ -109,16 +107,17 @@ impl<SP: SessionParameters> DeserializeArgs<SP> {
     }
 }
 
-/// Arguments for the function in a [`ComputeScalar`] or a [`ComputeMapping`] node.
+/// Arguments for the function in a [`ComputeScalar`] or a [`ComputeMapping`] node,
+/// in the order they were given when the node was created.
 #[derive_where::derive_where(Debug)]
 pub struct Args<SP: SessionParameters> {
     session_id: SessionId<SP>,
     my_id: SP::Verifier,
-    values: BTreeMap<String, Value>,
+    values: Vec<Value>,
 }
 
 impl<SP: SessionParameters> Args<SP> {
-    pub(crate) fn new(session_id: &SessionId<SP>, my_id: &SP::Verifier, values: BTreeMap<String, Value>) -> Self {
+    pub(crate) fn new(session_id: &SessionId<SP>, my_id: &SP::Verifier, values: Vec<Value>) -> Self {
         Self {
             session_id: session_id.clone(),
             my_id: my_id.clone(),
@@ -136,71 +135,86 @@ impl<SP: SessionParameters> Args<SP> {
         &self.session_id
     }
 
-    pub(crate) fn get_value(&self, name: &str) -> Result<&Value, RuntimeError> {
-        self.values.get(name).ok_or_else(|| {
+    /// Returns the number of arguments.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.values.len()
+    }
+
+    /// Returns `true` if the computation has no arguments.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+
+    pub(crate) fn get_value(&self, index: usize) -> Result<&Value, RuntimeError> {
+        self.values.get(index).ok_or_else(|| {
             RuntimeError::new(format!(
-                "Value {name} is not present in the Args (have: {})",
-                self.values.keys().join(", ")
+                "Argument {index} is not present in the Args (have {})",
+                self.values.len()
             ))
         })
     }
 
-    /// Returns the value from the storage slot that was declared as the argument for this computation
-    /// during [`ComposableProtocol::build`].
+    /// Returns the value of the argument at position `index` in the argument list
+    /// declared for this computation during [`ComposableProtocol::build`].
     ///
-    /// Fails if `name` was not present in the argument list, or the type of the stored value is not `T`.
-    pub fn get<T: Erasable>(&self, name: &str) -> Result<&T, RuntimeError> {
-        self.get_value(name)?
+    /// Fails if `index` is out of range, or the type of the stored value is not `T`.
+    pub fn get<T: Erasable>(&self, index: usize) -> Result<&T, RuntimeError> {
+        self.get_value(index)?
             .downcast_ref::<T>()
-            .or_with_context(|| format!("Failed to downcast the value `{name}`"))
+            .or_with_context(|| format!("Failed to downcast the argument {index}"))
     }
 
-    /// Returns the value from the storage slot that was declared as the argument for this computation
-    /// during [`ComposableProtocol::build`].
+    /// Returns the value of the argument at position `index` in the argument list
+    /// declared for this computation during [`ComposableProtocol::build`].
     ///
-    /// Intended to be used only for storage slots of [`Collect`] nodes.
-    /// Fails if `name` was not present in the argument list, or the stored value was not collected
+    /// Intended to be used only for arguments that are [`Collect`] nodes.
+    /// Fails if `index` is out of range, or the stored value was not collected
     /// from a mapping of values of type `T`.
-    pub fn get_map<T: Clone + Erasable>(&self, name: &str) -> Result<BTreeMap<&SP::Verifier, &T>, RuntimeError> {
-        let value_map = self.get::<BTreeMap<SP::Verifier, Value>>(name)?;
+    pub fn get_map<T: Clone + Erasable>(&self, index: usize) -> Result<BTreeMap<&SP::Verifier, &T>, RuntimeError> {
+        let value_map = self.get::<BTreeMap<SP::Verifier, Value>>(index)?;
         value_map
             .iter()
             .map(|(id, value)| {
                 value
                     .downcast_ref::<T>()
                     .map(|value_ref| (id, value_ref))
-                    .or_with_context(|| format!("Failed to downcast the element `{id:?}` of the mapping `{name}`"))
+                    .or_with_context(|| {
+                        format!("Failed to downcast the element `{id:?}` of the mapping argument {index}")
+                    })
             })
             .collect()
     }
 
-    /// Returns the value from the storage slot that was declared as the argument for this computation
-    /// during [`ComposableProtocol::build`].
+    /// Returns the value of the argument at position `index` in the argument list
+    /// declared for this computation during [`ComposableProtocol::build`].
     ///
-    /// Intended to be used only for storage slots of [`MergeScalars`] nodes.
-    /// Fails if `name` was not present in the argument list, or the stored value was not merged
+    /// Intended to be used only for arguments that are [`MergeScalars`] nodes.
+    /// Fails if `index` is out of range, or the stored value was not merged
     /// from values of type `L` and `R`.
     pub fn get_merged<L: Clone + Erasable, R: Clone + Erasable>(
         &self,
-        name: &str,
+        index: usize,
     ) -> Result<OneOrBoth<&L, &R>, RuntimeError> {
-        Ok(match self.get::<OneOrBoth<Value, Value>>(name)? {
-            OneOrBoth::Left(left) => OneOrBoth::Left(
-                left.downcast_ref::<L>()
-                    .or_with_context(|| format!("Failed to downcast the left variant of the merged value `{name}`"))?,
-            ),
-            OneOrBoth::Right(right) => OneOrBoth::Right(
-                right
-                    .downcast_ref::<R>()
-                    .or_with_context(|| format!("Failed to downcast the right variant of the merged value `{name}`"))?,
-            ),
+        Ok(match self.get::<OneOrBoth<Value, Value>>(index)? {
+            OneOrBoth::Left(left) => {
+                OneOrBoth::Left(left.downcast_ref::<L>().or_with_context(|| {
+                    format!("Failed to downcast the left variant of the merged argument {index}")
+                })?)
+            }
+            OneOrBoth::Right(right) => {
+                OneOrBoth::Right(right.downcast_ref::<R>().or_with_context(|| {
+                    format!("Failed to downcast the right variant of the merged argument {index}")
+                })?)
+            }
             OneOrBoth::Both { left, right } => {
-                let left = left
-                    .downcast_ref::<L>()
-                    .or_with_context(|| format!("Failed to downcast the left variant of the merged value `{name}`"))?;
-                let right = right
-                    .downcast_ref::<R>()
-                    .or_with_context(|| format!("Failed to downcast the right variant of the merged value `{name}`"))?;
+                let left = left.downcast_ref::<L>().or_with_context(|| {
+                    format!("Failed to downcast the left variant of the merged argument {index}")
+                })?;
+                let right = right.downcast_ref::<R>().or_with_context(|| {
+                    format!("Failed to downcast the right variant of the merged argument {index}")
+                })?;
                 OneOrBoth::Both { left, right }
             }
         })

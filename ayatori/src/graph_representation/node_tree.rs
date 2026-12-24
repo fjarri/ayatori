@@ -13,7 +13,7 @@ use super::{
     constructors::collect,
     specific_nodes::{
         ComputeMapping, ComputeMappingKind, ComputeScalar, ComputeScalarKind, GeneralizedNode, Node, NodeId,
-        args_to_owned,
+        node_slice_to_owned,
     },
     union_nodes::{CollectArg, ComputeScalarArg, OutputNode},
 };
@@ -68,7 +68,7 @@ impl<SP: SessionParameters> AnyNode<SP> {
             && let ComputeMappingKind::WithReveal { verification_args, .. } = &node.as_ref().kind
         {
             let args = verification_args
-                .values()
+                .iter()
                 .map(GeneralizedNode::get_strong_ref)
                 .map(Self::from);
             UnorderedIterator::new_with_nodes(args, true)
@@ -191,7 +191,7 @@ impl<SP: SessionParameters> AnyNode<SP> {
                         move |id, args| Ok(Value::new(verification.call(id, args, &associated_data)?)),
                     )),
                 },
-                args: args_to_owned(verification_args),
+                args: node_slice_to_owned(verification_args),
                 dependencies: Vec::new(),
             }))
         } else if associated_data.is_none()
@@ -215,7 +215,7 @@ impl<SP: SessionParameters> AnyNode<SP> {
                         },
                     )),
                 },
-                args: args_to_owned(&node.as_ref().args),
+                args: node_slice_to_owned(&node.as_ref().args),
                 dependencies: Vec::new(),
             }))
         } else {
@@ -239,7 +239,6 @@ impl<SP: SessionParameters> AnyNode<SP> {
                 "Expected the root node to have a `ComputedScalar` tag",
             ));
         };
-        let arg_name = "value";
         let guilty_party = guilty_party.clone();
         let wrapped = OutputNode::ComputeScalar(Node::new(ComputeScalar {
             store_in: original_output_tag,
@@ -247,7 +246,7 @@ impl<SP: SessionParameters> AnyNode<SP> {
                 function: SimpleScalarFunction::Unattributable(UnattributableScalarFunction::new_with_name(
                     "<evidence_verification_output>",
                     move |args| {
-                        let map = args.get_map::<EvidenceVerdict>(arg_name)?;
+                        let map = args.get_map::<EvidenceVerdict>(0)?;
                         let verdict: &EvidenceVerdict = map
                             .get(&guilty_party)
                             .ok_or_else(|| RuntimeError::new("Guilty party entry not found"))?;
@@ -255,7 +254,7 @@ impl<SP: SessionParameters> AnyNode<SP> {
                     },
                 )),
             },
-            args: [(arg_name.into(), ComputeScalarArg::Collect(collected.get_strong_ref()))].into(),
+            args: vec![ComputeScalarArg::Collect(collected)],
             dependencies: Vec::new(),
         }));
 

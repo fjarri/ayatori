@@ -1,9 +1,4 @@
-use alloc::{
-    collections::{BTreeMap, BTreeSet},
-    format,
-    string::{String, ToString},
-    vec::Vec,
-};
+use alloc::{collections::BTreeSet, format, string::String, vec, vec::Vec};
 use core::marker::PhantomData;
 
 use serde::{Deserialize, Serialize};
@@ -53,7 +48,7 @@ pub fn constant<SP: SessionParameters, Ret: Erasable>(name: &str, value: Ret) ->
                 move |_args| Ok(erased_value.clone()),
             )),
         },
-        args: BTreeMap::new(),
+        args: Vec::new(),
         dependencies: Vec::new(),
     })
 }
@@ -66,16 +61,15 @@ pub fn scalar_alias<SP: SessionParameters>(
     name: &str,
     node: impl Into<ComputeScalarArg<SP>>,
 ) -> Node<ComputeScalar<SP>> {
-    let arg_name = "value";
     Node::new(ComputeScalar {
         store_in: ComputedScalarTag::new(name),
         kind: ComputeScalarKind::Simple {
             function: SimpleScalarFunction::Unattributable(UnattributableScalarFunction::new_with_name(
                 "alias",
-                move |args| Ok(args.get_value(arg_name)?.clone()),
+                move |args| Ok(args.get_value(0)?.clone()),
             )),
         },
-        args: [(arg_name.into(), node.into())].into(),
+        args: vec![node.into()],
         dependencies: Vec::new(),
     })
 }
@@ -88,49 +82,40 @@ pub fn mapping_alias<SP: SessionParameters>(
     name: &str,
     node: impl Into<ComputeMappingArg<SP>>,
 ) -> Node<ComputeMapping<SP>> {
-    let arg_name = "value";
     Node::new(ComputeMapping {
         store_in: ComputedMappingTag::new(name),
         kind: ComputeMappingKind::Simple {
             function: SimpleMappingFunction::Unattributable(UnattributableMappingFunction::new_with_name(
                 "alias",
-                move |_id, args| Ok(args.get_value(arg_name)?.clone()),
+                move |_id, args| Ok(args.get_value(0)?.clone()),
             )),
         },
-        args: [(arg_name.into(), node.into())].into(),
+        args: vec![node.into()],
         dependencies: Vec::new(),
     })
 }
 
-/// A set of arguments to a [`ComputeScalar`] node.
+/// A list of arguments to a [`ComputeScalar`] node.
+///
+/// The function receives the values of the arguments in the same order (see [`Args::get`]).
 #[derive_where::derive_where(Debug)]
-pub struct ComputeScalarArgs<SP: SessionParameters>(BTreeMap<String, ComputeScalarArg<SP>>);
+pub struct ComputeScalarArgs<SP: SessionParameters>(Vec<ComputeScalarArg<SP>>);
 
-impl<SP: SessionParameters, const N: usize> From<&[(&str, ComputeScalarArg<SP>); N]> for ComputeScalarArgs<SP> {
-    /// Note that this implementation will not check for repeating argument names.
-    /// Only the last one will be actually stored.
-    fn from(source: &[(&str, ComputeScalarArg<SP>); N]) -> Self {
-        let mut args = BTreeMap::new();
-        for (name, arg) in source {
-            args.insert(name.to_string(), arg.get_strong_ref());
-        }
-        Self(args)
+impl<SP: SessionParameters, const N: usize> From<&[ComputeScalarArg<SP>; N]> for ComputeScalarArgs<SP> {
+    fn from(source: &[ComputeScalarArg<SP>; N]) -> Self {
+        Self(source.iter().map(GeneralizedNode::get_strong_ref).collect())
     }
 }
 
-/// A set of arguments to a [`ComputeMapping`] node.
+/// A list of arguments to a [`ComputeMapping`] node.
+///
+/// The function receives the values of the arguments in the same order (see [`Args::get`]).
 #[derive_where::derive_where(Debug)]
-pub struct ComputeMappingArgs<SP: SessionParameters>(BTreeMap<String, ComputeMappingArg<SP>>);
+pub struct ComputeMappingArgs<SP: SessionParameters>(Vec<ComputeMappingArg<SP>>);
 
-impl<SP: SessionParameters, const N: usize> From<&[(&str, ComputeMappingArg<SP>); N]> for ComputeMappingArgs<SP> {
-    /// Note that this implementation will not check for repeating argument names.
-    /// Only the last one will be actually stored.
-    fn from(source: &[(&str, ComputeMappingArg<SP>); N]) -> Self {
-        let mut args = BTreeMap::new();
-        for (name, arg) in source {
-            args.insert(name.to_string(), arg.get_strong_ref());
-        }
-        Self(args)
+impl<SP: SessionParameters, const N: usize> From<&[ComputeMappingArg<SP>; N]> for ComputeMappingArgs<SP> {
+    fn from(source: &[ComputeMappingArg<SP>; N]) -> Self {
+        Self(source.iter().map(GeneralizedNode::get_strong_ref).collect())
     }
 }
 
@@ -174,12 +159,12 @@ fn fork_left<SP: SessionParameters, LRet: Erasable + Clone, RRet: Erasable + Clo
     lname: &str,
     fork: &Node<ComputeScalar<SP>>,
 ) -> Node<ComputeScalar<SP>> {
-    let largs = ComputeScalarArgs::from(&[("fork", fork.into())]);
+    let largs = ComputeScalarArgs::from(&[fork.into()]);
     Node::new(ComputeScalar {
         store_in: ComputedScalarTag::new(lname),
         kind: ComputeScalarKind::Simple {
             function: SimpleScalarFunction::UnattributableOptional(UnattributableOptionalScalarFunction::new(|args| {
-                match args.get::<OneOrBoth<LRet, RRet>>("fork")? {
+                match args.get::<OneOrBoth<LRet, RRet>>(0)? {
                     OneOrBoth::Left(left) | OneOrBoth::Both { left, .. } => Ok(Some(Value::new(left.clone()))),
                     OneOrBoth::Right(_) => Ok(None),
                 }
@@ -194,12 +179,12 @@ fn fork_right<SP: SessionParameters, LRet: Erasable + Clone, RRet: Erasable + Cl
     rname: &str,
     fork: &Node<ComputeScalar<SP>>,
 ) -> Node<ComputeScalar<SP>> {
-    let rargs = ComputeScalarArgs::from(&[("fork", fork.into())]);
+    let rargs = ComputeScalarArgs::from(&[fork.into()]);
     Node::new(ComputeScalar {
         store_in: ComputedScalarTag::new(rname),
         kind: ComputeScalarKind::Simple {
             function: SimpleScalarFunction::UnattributableOptional(UnattributableOptionalScalarFunction::new(|args| {
-                match args.get::<OneOrBoth<LRet, RRet>>("fork")? {
+                match args.get::<OneOrBoth<LRet, RRet>>(0)? {
                     OneOrBoth::Right(right) | OneOrBoth::Both { right, .. } => Ok(Some(Value::new(right.clone()))),
                     OneOrBoth::Left(_) => Ok(None),
                 }

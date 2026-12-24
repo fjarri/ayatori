@@ -35,18 +35,18 @@ fn make_mapping_elem_sans_me<SP: SessionParameters>(
 }
 
 fn gen_output<SP: SessionParameters>(args: &Args<SP>) -> Result<(), UnattributableError> {
-    let xs = args.get_map::<Message1<SP::Verifier>>("x")?;
+    let xs = args.get_map::<Message1<SP::Verifier>>(0)?;
     for (id, x) in xs {
         assert_eq!(id, &x.0);
     }
 
-    let ys = args.get_map::<Message2<SP::Verifier>>("y")?;
+    let ys = args.get_map::<Message2<SP::Verifier>>(1)?;
     for (id, y) in ys {
         assert_eq!(id, &y.0);
         assert_eq!(args.my_id(), &y.1);
     }
 
-    let zs = args.get_map::<Message3<SP::Verifier>>("z")?;
+    let zs = args.get_map::<Message3<SP::Verifier>>(2)?;
     assert!(!zs.contains_key(args.my_id()));
     for (id, z) in zs {
         assert_eq!(id, &z.0);
@@ -118,7 +118,7 @@ impl<SP: SessionParameters> ComposableProtocol<SP> for TestProtocol {
         Ok(compute_scalar(
             "output",
             gen_output,
-            &[("x", (&all_x).into()), ("y", (&all_y).into()), ("z", (&all_z).into())],
+            &[(&all_x).into(), (&all_y).into(), (&all_z).into()],
         ))
     }
 }
