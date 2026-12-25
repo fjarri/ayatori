@@ -66,18 +66,19 @@ impl<SP: SessionParameters> ComposableProtocol<SP> for TestProtocol {
         let (message_x_out, message_x_in) = broadcast_message::<_, u64>("x");
 
         let all_parties = build_data;
-        let my_x = compute_scalar("my_x", gen_value, &[]);
+        let my_x = compute_scalar("my_x", gen_value, ());
         let x_broadcasted = message_x_out.send(&my_x, all_parties.ids());
         let x = message_x_in.receive();
         // Note that this dependency ensures that the node will send out its messages
         // before checking correctness of incoming values.
         // This means that in the test where we make one node send out incorrect values,
         // it will be able to correctly finish while the others won't.
-        let x_correct =
-            compute_mapping_sender_fallible("x_correct", verify, &[(&x).into()]).with_dependency(&x_broadcasted);
+        let x_correct = compute_mapping_sender_fallible("x_correct", verify, (&x,)).with_dependency(&x_broadcasted);
         let all_x_correct = collect(&x_correct, all_parties);
         let all_x = collect(&x, all_parties);
-        Ok(compute_scalar("output", gen_output, &[(&all_x).into()]).with_dependency(&all_x_correct))
+        Ok(compute_scalar("output", gen_output, (&all_x,))
+            .with_dependency(&all_x_correct)
+            .inner())
     }
 }
 

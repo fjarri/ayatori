@@ -167,12 +167,12 @@ impl<SP: SessionParameters> ComposableProtocol<SP> for TestProtocol {
         let all_parties = build_data;
 
         let all_parties_const = constant("all_parties", all_parties.clone());
-        let my_x_map = compute_scalar_with_rng("x_map", gen_secrets, &[(&all_parties_const).into()]); // {x_i,[]}
-        let my_x = compute_mapping("x", splay_secrets, &[(&my_x_map).into()]); // x_i,[]
-        let my_y = compute_mapping_with_rng("y", gen_dh_secret, &[]); // y_i,[]
+        let my_x_map = compute_scalar_with_rng("x_map", gen_secrets, (&all_parties_const,)); // {x_i,[]}
+        let my_x = compute_mapping("x", splay_secrets, (&my_x_map,)); // x_i,[]
+        let my_y = compute_mapping_with_rng("y", gen_dh_secret, ()); // y_i,[]
 
-        let my_x_cap = compute_mapping("X", gen_public, &[(&my_x).into()]); // X_i,[]
-        let my_y_cap = compute_mapping("Y", gen_dh_public, &[(&my_y).into()]); // Y_i,[]
+        let my_x_cap = compute_mapping("X", gen_public, (&my_x,)); // X_i,[]
+        let my_y_cap = compute_mapping("Y", gen_dh_public, (&my_y,)); // Y_i,[]
 
         let x_cap_sent = message_x_out.send(&my_x_cap);
         let y_cap_sent = message_y_out.send(&my_y_cap);
@@ -185,44 +185,40 @@ impl<SP: SessionParameters> ComposableProtocol<SP> for TestProtocol {
         let y_echo = message_y_echo_in.receive(); // Y_i,[]
 
         // for j: C_j,i = x_i,j + Y_j,i^(y_i,j)
-        let my_c_cap = compute_mapping("C", encrypt_secret, &[(&my_x).into(), (&my_y).into(), (&y_cap).into()]);
+        let my_c_cap = compute_mapping("C", encrypt_secret, (&my_x, &my_y, &y_cap));
         let c_cap_sent = message_c_out.send(&my_c_cap);
 
         let c_cap = message_c_in.receive(); // C_i,[]
-        let x_decrypted = compute_mapping(
-            "x_dec",
-            decrypt_secret,
-            &[(&c_cap).into(), (&my_y).into(), (&y_cap).into()],
-        );
+        let x_decrypted = compute_mapping("x_dec", decrypt_secret, (&c_cap, &my_y, &y_cap));
         let x_verified = compute_mapping_sender_fallible_with_reveal(
             "x_dec_correct",
             verify_secret,
-            &[
-                (&my_y).into(),        // y_i,j
-                (&x_decrypted).into(), // x_j,i
-                (&x_cap).into(),       // X_j,[] (we only need X_j,i)
-            ],
+            (
+                &my_y,        // y_i,j
+                &x_decrypted, // x_j,i
+                &x_cap,       // X_j,[] (we only need X_j,i)
+            ),
             verify_evidence,
-            &[
-                (&x_cap).into(), // S_j(X_j,i)
-                (&c_cap).into(), // S_j(C_i,j)
-                (&y_cap).into(), // S_j(Y_j,[])
+            (
+                &x_cap, // S_j(X_j,i)
+                &c_cap, // S_j(C_i,j)
+                &y_cap, // S_j(Y_j,[])
                 // In a real protocol this need to be verified separately on reception
                 // (that is, compared to our stored `Y`),
                 // and the result made a dependency of the node that decrypts `x`.
                 // But for this test it does not matter.
-                (&y_echo).into(), // S_j(Y_i,j) (echoed back to us)
-            ],
+                &y_echo, // S_j(Y_i,j) (echoed back to us)
+            ),
         )
         .with_dependency(send_all(&x_cap_sent, all_parties.ids()))
         .with_dependency(send_all(&y_cap_sent, all_parties.ids()))
         .with_dependency(send_all(&y_echo_sent, all_parties.ids()))
         .with_dependency(send_all(&c_cap_sent, all_parties.ids()));
 
-        Ok(
-            compute_scalar("output", gen_output, &[(&collect(&x_decrypted, all_parties)).into()])
-                .with_dependency(collect(&x_verified, all_parties)),
-        )
+        let output = compute_scalar("output", gen_output, (&collect(&x_decrypted, all_parties),))
+            .with_dependency(&collect(&x_verified, all_parties));
+
+        Ok(output.inner())
     }
 }
 

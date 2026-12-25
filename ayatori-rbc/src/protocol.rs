@@ -361,7 +361,7 @@ where
         let receivers_to_indices = compute_scalar(
             "receivers_to_indices",
             make_receivers_to_indices,
-            &[(&receivers).into()],
+            (&receivers,),
         );
 
         let all_shards_sent = if is_sender {
@@ -369,18 +369,17 @@ where
             let scheme_and_shards = compute_scalar(
                 "scheme_and_shards",
                 make_shards::<SP, T>,
-                &[(to_broadcast).into(), (&threshold).into(), (&receivers).into()],
+                (to_broadcast, &threshold, &receivers),
             );
-            let merkle_tree = compute_scalar("merkle_tree", make_merkle_tree, &[(&scheme_and_shards).into()]);
+            let merkle_tree = compute_scalar("merkle_tree", make_merkle_tree, (&scheme_and_shards,));
 
             let value_messages = compute_mapping(
                 "value_messages",
                 make_value_message,
-                &[
-                    (&scheme_and_shards).into(),
-                    (&merkle_tree).into(),
-                    (&receivers_to_indices).into(),
-                ],
+
+                    (&scheme_and_shards,
+                    &merkle_tree,
+                    &receivers_to_indices),
             );
 
             let shards_sent = message_value_out.send(&value_messages);
@@ -421,18 +420,17 @@ where
             let echo_checked = compute_mapping_sender_fallible(
                 "echo_checked",
                 check_echo,
-                &[(&sender).into(), (&echo_received).into()],
+                (&sender, &echo_received),
             );
 
             let echo_processed = compute_mapping_third_party_fallible(
                 "echo_processed",
                 process_echo,
-                &[
-                    (&sender).into(),
-                    (&original_message).into(),
-                    (&echo_checked).into(),
-                    (&receivers_to_indices).into(),
-                ],
+
+                    (&sender,
+                    &original_message,
+                    &echo_checked,
+                    &receivers_to_indices),
                 verify_process_echo,
             );
 

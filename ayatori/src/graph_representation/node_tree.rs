@@ -10,7 +10,7 @@ use core::fmt::Write;
 use super::{
     any_node::AnyNode,
     args::BoundProtocolArgs,
-    constructors::collect,
+    constructors::collect_erased,
     specific_nodes::{
         ComputeMapping, ComputeMappingKind, ComputeScalar, ComputeScalarKind, GeneralizedNode, Node, NodeId,
         node_slice_to_owned,
@@ -183,7 +183,7 @@ impl<SP: SessionParameters> AnyNode<SP> {
         {
             let associated_data = associated_data.clone();
             let verification = verification.clone();
-            Self::from(Node::new(ComputeMapping {
+            Node::new(ComputeMapping {
                 store_in: node.as_ref().store_in.clone(),
                 kind: ComputeMappingKind::Simple {
                     function: SimpleMappingFunction::Unattributable(UnattributableMappingFunction::new_with_name(
@@ -193,14 +193,14 @@ impl<SP: SessionParameters> AnyNode<SP> {
                 },
                 args: node_slice_to_owned(verification_args),
                 dependencies: Vec::new(),
-            }))
+            })
         } else if associated_data.is_none()
             && let Self::ComputeMapping(node) = node
             && let ComputeMappingKind::Simple { function } = &node.as_ref().kind
             && let SimpleMappingFunction::SenderAttributable(function) = function
         {
             let function = function.clone();
-            Self::from(Node::new(ComputeMapping {
+            Node::new(ComputeMapping {
                 store_in: node.as_ref().store_in.clone(),
                 kind: ComputeMappingKind::Simple {
                     function: SimpleMappingFunction::Unattributable(UnattributableMappingFunction::new_with_name(
@@ -217,17 +217,17 @@ impl<SP: SessionParameters> AnyNode<SP> {
                 },
                 args: node_slice_to_owned(&node.as_ref().args),
                 dependencies: Vec::new(),
-            }))
+            })
         } else {
             return Err(RuntimeError::new("Unexpected node type"));
         };
 
-        let node =
-            CollectArg::try_from(node.tree_without_dependencies()).expect("the node is convertible to CollectArg");
+        let node = CollectArg::try_from(Self::from(node).tree_without_dependencies())
+            .expect("the node is convertible to CollectArg");
 
         // The output must be a scalar node, and `node` is a mapping node.
         // So we wrap it in a collect.
-        let collected = collect(node, &ThresholdGroup::new(&BTreeSet::from([guilty_party.clone()])));
+        let collected = collect_erased(node, &ThresholdGroup::new(&BTreeSet::from([guilty_party.clone()])));
 
         // This is a bit of a hack.
         // To make the node tree suitable for a ruleset generation, the root node must be a scalar computation node.
@@ -240,6 +240,7 @@ impl<SP: SessionParameters> AnyNode<SP> {
             ));
         };
         let guilty_party = guilty_party.clone();
+        // TODO: can we use standard constructors here?
         let wrapped = OutputNode::ComputeScalar(Node::new(ComputeScalar {
             store_in: original_output_tag,
             kind: ComputeScalarKind::Simple {

@@ -44,7 +44,7 @@ impl<SP: SessionParameters> ComposableProtocol<SP> for DistributedRng {
                 let x = args.get::<u32>(0)?;
                 Ok(rng.try_next_u32().unwrap() % x)
             },
-            &[x.into()],
+            (&x,),
         );
         // ANCHOR_END: build-b
 
@@ -55,7 +55,7 @@ impl<SP: SessionParameters> ComposableProtocol<SP> for DistributedRng {
                 let y = args.get::<u32>(0)?;
                 Ok(rng.try_next_u32().unwrap() % y)
             },
-            &[y.into()],
+            (&y,),
         );
         // ANCHOR_END: build-r
 
@@ -67,7 +67,7 @@ impl<SP: SessionParameters> ComposableProtocol<SP> for DistributedRng {
                 let r = args.get::<u32>(1)?;
                 Ok(b + r)
             },
-            &[(&my_b).into(), (&my_r).into()],
+            (&my_b, &my_r),
         );
         // ANCHOR_END: build-c
 
@@ -78,19 +78,21 @@ impl<SP: SessionParameters> ComposableProtocol<SP> for DistributedRng {
         // ANCHOR_END: build-send-c
 
         // ANCHOR: build-collect-c
-        let all_c = collect(&c, threshold_parties).with_dependency(&c_broadcasted);
+        let all_c = collect(&c, threshold_parties);
         // ANCHOR_END: build-collect-c
 
         // ANCHOR: build-send-b-r
         let (message_b_out, message_b_in) = broadcast_message::<_, u32>("b");
         let b_broadcasted = message_b_out
             .send(&my_b, all_parties)
+            .with_dependency(&c_broadcasted)
             .with_dependency(&all_c);
         let b = message_b_in.receive();
 
         let (message_r_out, message_r_in) = broadcast_message::<_, u32>("r");
         let r_broadcasted = message_r_out
             .send(&my_r, all_parties)
+            .with_dependency(&c_broadcasted)
             .with_dependency(&all_c);
         let r = message_r_in.receive();
         // ANCHOR_END: build-send-b-r
@@ -113,7 +115,7 @@ impl<SP: SessionParameters> ComposableProtocol<SP> for DistributedRng {
                     Err(SenderError::new("b + r != c").into())
                 }
             },
-            &[(&c).into(), (&b).into(), (&r).into()],
+            (&c, &b, &r),
         );
         // ANCHOR_END: build-check-commitment
 
@@ -129,10 +131,10 @@ impl<SP: SessionParameters> ComposableProtocol<SP> for DistributedRng {
                 let x = args.get::<u32>(1)?;
                 Ok(bs.values().copied().sum::<u32>() % x)
             },
-            &[(&all_b).into(), x.into()],
+            (&all_b, &x),
         )
         .with_dependency(&all_commitments_correct);
-        Ok(output)
+        Ok(output.inner())
         // ANCHOR_END: build-finalize
     }
 }

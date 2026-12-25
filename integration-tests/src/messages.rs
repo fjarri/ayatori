@@ -97,29 +97,30 @@ impl<SP: SessionParameters> ComposableProtocol<SP> for TestProtocol {
 
         let all_parties = build_data;
 
-        let my_x = compute_scalar("my_x", make_scalar_value, &[]);
+        let my_x = compute_scalar("my_x", make_scalar_value, ());
         let x_broadcasted = message_x_out.send(&my_x, all_parties.ids());
         let x = message_x_in.receive();
-        let all_x = collect(&x, all_parties).with_dependency(&x_broadcasted);
+        let all_x = collect(&x, all_parties);
 
-        let my_y = compute_mapping("my_y", make_mapping_elem, &[]);
-        let y_sent = message_y_out.send(&my_y);
+        let my_y = compute_mapping("my_y", make_mapping_elem, ());
+        let y_sent = send_all(&message_y_out.send(&my_y), all_parties.ids());
         let y = message_y_in.receive();
-        let all_y = collect(&y, all_parties).with_dependency(send_all(&y_sent, all_parties.ids()));
+        let all_y = collect(&y, all_parties);
 
         let mut ids = all_parties.ids().clone();
         ids.remove(party_build_data.id());
         let my_z_group = ThresholdGroup::new(&ids);
-        let my_z = compute_mapping("my_z", make_mapping_elem_sans_me, &[]);
-        let z_sent = message_z_out.send(&my_z);
+        let my_z = compute_mapping("my_z", make_mapping_elem_sans_me, ());
+        let z_sent = send_all(&message_z_out.send(&my_z), my_z_group.ids());
         let z = message_z_in.receive();
-        let all_z = collect(&z, &my_z_group).with_dependency(send_all(&z_sent, my_z_group.ids()));
+        let all_z = collect(&z, &my_z_group);
 
-        Ok(compute_scalar(
-            "output",
-            gen_output,
-            &[(&all_x).into(), (&all_y).into(), (&all_z).into()],
-        ))
+        let output = compute_scalar("output", gen_output, (&all_x, &all_y, &all_z))
+            .with_dependency(&x_broadcasted)
+            .with_dependency(&y_sent)
+            .with_dependency(&z_sent);
+
+        Ok(output.inner())
     }
 }
 

@@ -38,12 +38,12 @@ impl<SP: SessionParameters> ComposableProtocol<SP> for Protocol2 {
         let all_parties = build_data;
         let p2 = inputs.get("p2")?;
 
-        let my_x = compute_scalar("my_x", make_protocol2_value, &[p2.into()]);
+        let my_x = compute_scalar("my_x", make_protocol2_value, (&p2,));
         let x_broadcasted = message_x_out.send(&my_x, all_parties.ids());
         let x = message_x_in.receive();
-        let all_x = collect(&x, all_parties).with_dependency(&x_broadcasted);
-
-        Ok(compute_scalar("output", make_protocol2_output, &[(&all_x).into()]))
+        let all_x = collect(&x, all_parties);
+        let output = compute_scalar("output", make_protocol2_output, (&all_x,)).with_dependency(&x_broadcasted);
+        Ok(output.inner())
     }
 }
 
@@ -109,12 +109,12 @@ impl<SP: SessionParameters> ComposableProtocol<SP> for Protocol1 {
         let all_parties = build_data;
         let p1 = inputs.get("p1")?;
 
-        let my_x = compute_scalar("my_x", make_protocol1_value, &[p1.into()]);
+        let my_x = compute_scalar("my_x", make_protocol1_value, (&p1,));
         let x_broadcasted = message_x_out.send(&my_x, all_parties.ids());
         let x = message_x_in.receive();
-        let all_x = collect(&x, all_parties).with_dependency(&x_broadcasted);
+        let all_x = collect(&x, all_parties);
 
-        let p1_sum = compute_scalar("p1_sum", make_protocol1_output, &[(&all_x).into()]);
+        let p1_sum = compute_scalar("p1_sum", make_protocol1_output, (&all_x,)).with_dependency(&x_broadcasted);
 
         let args = ProtocolArgs::new().input("p2", &p1_sum);
         call_protocol::<SP, Protocol2>("protocol2", party_build_data, build_data, args)
