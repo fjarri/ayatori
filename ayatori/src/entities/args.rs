@@ -16,7 +16,7 @@ use crate::{traced_error::TraceableResult, traits::SessionParameters};
 
 #[cfg(doc)]
 use crate::protocol_author_api::{
-    Collect, ComposableProtocol, ComputeMapping, ComputeScalar, MergeScalars, SerializeAndSignBC, SerializeAndSignDM,
+    Collect, ComputeMapping, ComputeScalar, MergeScalars, Protocol, SerializeAndSignBC, SerializeAndSignDM,
     compute_forked_scalar, compute_forked_scalar_with_rng,
 };
 

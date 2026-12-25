@@ -12,7 +12,7 @@ use crate::{
     entities::{Message, MessageId, RuntimeError},
     execution::{Session, SessionReport, SessionRunnerConfiguration, SessionUpdate},
     traced_error::TraceableResult,
-    traits::{ExecutableProtocol, SessionParameters},
+    traits::{Protocol, SessionParameters},
 };
 
 async fn message_dispatcher<SP, C>(
@@ -75,7 +75,7 @@ where
 }
 
 /// A trait defined for `async fn`s that execute a single session.
-pub trait SessionRunner<'a, SP: SessionParameters, P: ExecutableProtocol<SP>, C: SessionRunnerConfiguration<SP>>:
+pub trait SessionRunner<'a, SP: SessionParameters, P: Protocol<SP>, C: SessionRunnerConfiguration<SP>>:
     'static + Send + Sync
 {
     /// The returned future.
@@ -95,7 +95,7 @@ pub trait SessionRunner<'a, SP: SessionParameters, P: ExecutableProtocol<SP>, C:
 impl<'a, SP, P, F, Fut, C> SessionRunner<'a, SP, P, C> for F
 where
     SP: SessionParameters,
-    P: ExecutableProtocol<SP>,
+    P: Protocol<SP>,
     F: 'static
         + Send
         + Sync
@@ -132,7 +132,7 @@ where
     SP: SessionParameters,
     SP::Signer: Send + Sync,
     SP::Rng: Clone + Send,
-    P: ExecutableProtocol<SP>,
+    P: Protocol<SP>,
     F: for<'a> SessionRunner<'a, SP, P, C>,
     C: SessionRunnerConfiguration<SP>,
 {

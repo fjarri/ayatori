@@ -4,12 +4,9 @@ use core::marker::PhantomData;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    any_node::AnyNode,
-    args::{ArgNodes, PartyBuildData, ProtocolArgs},
     specific_nodes::{
-        Collect, ComputeMapping, ComputeMappingKind, ComputeScalar, ComputeScalarKind, DeserializeAndCheck,
-        GeneralizedNode, MergeScalars, Node, Receive, ScalarArgument, SendAll, SendBC, SendDM, SerializeAndSignBC,
-        SerializeAndSignDM,
+        Collect, ComputeMapping, ComputeMappingKind, ComputeScalar, ComputeScalarKind, Constant, DeserializeAndCheck,
+        GeneralizedNode, MergeScalars, Node, Receive, SendAll, SendBC, SendDM, SerializeAndSignBC, SerializeAndSignDM,
     },
     typed_args::{
         TBroadcastArg, TCollectArg, TComputeMappingArg, TComputeMappingArgs, TComputeScalarArg, TComputeScalarArgs,
@@ -20,9 +17,9 @@ use super::{
 };
 use crate::{
     entities::{
-        Args, AssociatedData, ComputedMappingTag, ComputedScalarTag, DeserializeArgs, DeserializeFunction, Erasable,
-        EvidenceVerdict, FullName, LocalSignedBCTag, LocalSignedDMTag, MaybeAttributableError, MergedScalarTag,
-        OneOrBoth, PartyGroup, RemoteSignedTag, RuntimeError, ScalarArgumentTag, SenderAttributableMappingFunction,
+        Args, AssociatedData, ComputedMappingTag, ComputedScalarTag, ConstantTag, DeserializeArgs, DeserializeFunction,
+        Erasable, EvidenceVerdict, FullName, LocalSignedBCTag, LocalSignedDMTag, MaybeAttributableError,
+        MergedScalarTag, OneOrBoth, PartyGroup, RemoteSignedTag, RuntimeError, SenderAttributableMappingFunction,
         SenderAttributableVerificationFunction, SenderAttributableWithRevealMappingFunction, SenderError,
         SenderErrorWithReveal, SerdeAdapter, SerializeAndSignBCFunction, SerializeAndSignDMFunction, SerializeArgs,
         SessionId, SignedValue, SimpleMappingFunction, SimpleScalarFunction, ThirdPartyAttributableMappingFunction,
@@ -30,16 +27,23 @@ use crate::{
         UnattributableError, UnattributableMappingFunction, UnattributableMappingFunctionWithRng,
         UnattributableOptionalScalarFunction, UnattributableScalarFunction, UnattributableScalarFunctionWithRng, Value,
     },
+    protocol_author_api::TConstant,
     traced_error::TraceableResult,
-    traits::{ComposableProtocol, SessionParameters},
+    traits::SessionParameters,
 };
 
-pub(crate) fn scalar_argument<SP: SessionParameters>(name: &str) -> Node<ScalarArgument<SP>> {
-    Node::new(ScalarArgument {
-        store_in: ScalarArgumentTag::new(name),
-        name: name.into(),
+pub(crate) fn private_data_leaf<SP: SessionParameters, T: Erasable>() -> TConstant<SP, T> {
+    TConstant::new(Node::new(Constant {
+        store_in: ConstantTag::new("private-data"),
         phantom: PhantomData,
-    })
+    }))
+}
+
+pub(crate) fn shared_data_leaf<SP: SessionParameters, T: Erasable>() -> TConstant<SP, T> {
+    TConstant::new(Node::new(Constant {
+        store_in: ConstantTag::new("shared-data"),
+        phantom: PhantomData,
+    }))
 }
 
 /// Creates a scalar node that returns `value` every time it is called.
@@ -666,24 +670,12 @@ pub fn merge_scalars<SP: SessionParameters, L: Erasable, R: Erasable>(
     TMergeScalars::new(node)
 }
 
+/*
 /// Builds a protocol and integrates it into the current graph.
-pub fn call_protocol<SP: SessionParameters, P: ComposableProtocol<SP>>(
+pub fn with_prefix<SP: SessionParameters, N>(
     prefix: &str,
-    party_build_data: &PartyBuildData<SP>,
-    build_data: &P::BuildData,
-    args: ProtocolArgs<SP>,
-) -> Result<P::OutputNode, RuntimeError> {
-    let signature = P::signature();
-    let arg_nodes = ArgNodes::new(&signature);
-    let output = P::build(party_build_data, build_data, arg_nodes)
-        .or_with_context(|| "Failed to build the protocol graph".into())?;
-    let any_node = Into::<AnyNode<SP>>::into(output).get_strong_ref();
-    let prefixed = any_node.tree_with_added_prefix(prefix);
-    let bound_args = signature
-        .bind(args)
-        .or_with_context(|| "Failed to bind protocol arguments".into())?;
-    let with_args = prefixed.with_substituted_arguments(&bound_args)?;
-    let downcasted = P::OutputNode::try_from(with_args)
-        .map_err(|_err| RuntimeError::new("Adding a prefix changed the root node type"))?;
-    Ok(downcasted)
+    node: N,
+) -> Result<N, RuntimeError> {
+    // TODO:
 }
+*/

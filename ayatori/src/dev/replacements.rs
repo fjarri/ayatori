@@ -8,7 +8,9 @@ use crate::{
         SignedValue, SimpleMappingFunction, SimpleScalarFunction, ThirdPartyAttributableMappingFunction,
         ThirdPartyError, UnattributableError, UnattributableMappingFunction, UnattributableScalarFunction, Value,
     },
-    graph_representation::{AnyNode, ComputeMappingKind, ComputeScalarKind, GeneralizedNode, OutputNode, ShallowClone},
+    graph_representation::{
+        AnyNode, ComputeMappingKind, ComputeScalarArg, ComputeScalarKind, GeneralizedNode, ShallowClone,
+    },
     traced_error::TraceableResult,
     traits::SessionParameters,
 };
@@ -202,7 +204,7 @@ impl<SP: SessionParameters> Replacement<SP> {
         })
     }
 
-    pub(crate) fn apply(&self, node: &OutputNode<SP>) -> Result<OutputNode<SP>, RuntimeError> {
+    pub(crate) fn apply(&self, node: &ComputeScalarArg<SP>) -> Result<ComputeScalarArg<SP>, RuntimeError> {
         let subnode = AnyNode::from(node.get_strong_ref())
             .find_subnode(self.tag.as_ref())
             .ok_or_else(|| RuntimeError::new(format!("Failed to find subnode `{}` to replace", self.tag)))?;

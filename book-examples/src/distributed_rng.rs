@@ -140,7 +140,7 @@ impl<SP: SessionParameters> ComposableProtocol<SP> for DistributedRng {
 }
 
 // ANCHOR: executable-private-data
-impl<SP: SessionParameters> ExecutableProtocol<SP> for DistributedRng {
+impl<SP: SessionParameters> Protocol<SP> for DistributedRng {
     type PrivateData = u32;
 
     fn make_private_inputs(private_data: &Self::PrivateData) -> PrivateInputs {

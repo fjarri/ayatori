@@ -9,13 +9,12 @@ use core::fmt::Write;
 
 use super::{
     any_node::AnyNode,
-    args::BoundProtocolArgs,
     constructors::collect_erased,
     specific_nodes::{
         ComputeMapping, ComputeMappingKind, ComputeScalar, ComputeScalarKind, GeneralizedNode, Node, NodeId,
         node_slice_to_owned,
     },
-    union_nodes::{CollectArg, ComputeScalarArg, OutputNode},
+    union_nodes::{CollectArg, ComputeScalarArg},
 };
 use crate::{
     entities::{
@@ -29,10 +28,7 @@ use crate::{
 
 #[derive(Debug)]
 pub(crate) enum Reproducibility {
-    Available {
-        arguments: BTreeSet<String>,
-        messages: BTreeSet<FullName>,
-    },
+    Available { messages: BTreeSet<FullName> },
     NotAvailable,
 }
 
@@ -61,7 +57,7 @@ impl<SP: SessionParameters> AnyNode<SP> {
     /// returns a `Reproducibility::Available` with the required arguments and messages.
     /// Otherwise, returns a `Reproducibility::NoteAvailable`.
     pub(crate) fn reproducibility(&self) -> Reproducibility {
-        let mut arguments = BTreeSet::<String>::new();
+        // TODO: split private data and shared data constants
         let mut messages = BTreeSet::<FullName>::new();
 
         let subnodes = if let Self::ComputeMapping(node) = self
@@ -120,13 +116,13 @@ impl<SP: SessionParameters> AnyNode<SP> {
                 Self::Receive(node) => {
                     messages.insert(node.as_ref().message_name.clone());
                 }
-                Self::ScalarArgument(node) => {
-                    arguments.insert(node.as_ref().name.clone());
+                Self::Constant(_node) => {
+                    // TODO: check if it's private data in which case repro is not available
                 }
             }
         }
 
-        Reproducibility::Available { arguments, messages }
+        Reproducibility::Available { messages }
     }
 
     fn flattened(&self) -> UnorderedIterator<SP> {
@@ -168,7 +164,7 @@ impl<SP: SessionParameters> AnyNode<SP> {
         tag: &MappingTag,
         guilty_party: &SP::Verifier,
         associated_data: Option<&AssociatedData<SP>>,
-    ) -> Result<OutputNode<SP>, RuntimeError> {
+    ) -> Result<Node<ComputeScalar<SP>>, RuntimeError> {
         let node = self
             .find_subnode(AnyTagRef::Mapping(tag.as_ref()))
             .ok_or_else(|| RuntimeError::new(format!("Node {tag} was not found")))?;
@@ -241,7 +237,7 @@ impl<SP: SessionParameters> AnyNode<SP> {
         };
         let guilty_party = guilty_party.clone();
         // TODO: can we use standard constructors here?
-        let wrapped = OutputNode::ComputeScalar(Node::new(ComputeScalar {
+        let wrapped = Node::new(ComputeScalar {
             store_in: original_output_tag,
             kind: ComputeScalarKind::Simple {
                 function: SimpleScalarFunction::Unattributable(UnattributableScalarFunction::new_with_name(
@@ -257,7 +253,7 @@ impl<SP: SessionParameters> AnyNode<SP> {
             },
             args: vec![ComputeScalarArg::Collect(collected)],
             dependencies: Vec::new(),
-        }));
+        });
 
         Ok(wrapped)
     }
@@ -287,16 +283,6 @@ impl<SP: SessionParameters> AnyNode<SP> {
     pub(crate) fn tree_with_added_prefix(&self, prefix: &str) -> Self {
         self.mutated_tree(|node| Ok(node.with_added_prefix(prefix)))
             .expect("the closure is infallible")
-    }
-
-    pub(crate) fn with_substituted_arguments(&self, arguments: &BoundProtocolArgs<SP>) -> Result<Self, RuntimeError> {
-        self.mutated_tree(|node| {
-            Ok(if let Self::ScalarArgument(node) = node {
-                arguments.get(&node.as_ref().name)?.get_strong_ref()
-            } else {
-                node
-            })
-        })
     }
 
     #[cfg(feature = "dev")]

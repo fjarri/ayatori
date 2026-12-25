@@ -1,7 +1,6 @@
 use alloc::{
     collections::{BTreeMap, BTreeSet},
     format,
-    string::String,
     vec::Vec,
 };
 use core::fmt::{self, Display};
@@ -11,23 +10,19 @@ use super::{
     rules::{CollectRule, MappingRule, OnError, ScalarRule, SendBCRule, SendDMRule},
 };
 use crate::{
-    entities::{AnyTagRef, ComputedScalarTag, MappingTag, RuntimeError, ScalarArgumentTag, ScalarTag},
-    graph_representation::{AnyNode, GeneralizedNode, OutputNode, Reproducibility},
+    entities::{AnyTagRef, ConstantTag, MappingTag, RuntimeError, ScalarTag},
+    graph_representation::{AnyNode, GeneralizedNode, Reproducibility},
     traits::SessionParameters,
 };
 
-fn get_on_error<SP: SessionParameters, T>(node: &T, private_inputs: &BTreeSet<String>) -> OnError
+fn get_on_error<SP: SessionParameters, T>(node: &T) -> OnError
 where
     T: Into<AnyNode<SP>> + GeneralizedNode,
 {
     let any_node: AnyNode<SP> = node.get_strong_ref().into();
     match any_node.reproducibility() {
-        Reproducibility::Available { arguments, messages } => {
-            if !arguments.is_disjoint(private_inputs) {
-                return OnError::Escalate;
-            }
-            OnError::CollectEvidence(messages)
-        }
+        Reproducibility::Available { messages } => OnError::CollectEvidence(messages),
+
         Reproducibility::NotAvailable => OnError::Escalate,
     }
 }
@@ -79,7 +74,7 @@ impl<SP: SessionParameters> PropagatedGroups<SP> {
                 }
                 // Driven nodes: if it's a mapping node, take the set of IDs it needs to be calculated for,
                 // and propagate it to the arguments.
-                AnyNode::ScalarArgument(_)
+                AnyNode::Constant(_)
                 | AnyNode::MergeScalars(_)
                 | AnyNode::ComputeScalar(_)
                 | AnyNode::SerializeAndSignBC(_)
@@ -114,17 +109,17 @@ pub(crate) enum RulesetStateChange {
 
 #[derive_where::derive_where(Debug)]
 pub(crate) struct Ruleset<SP: SessionParameters> {
-    output_tag: ComputedScalarTag,
+    output_tag: ScalarTag,
     scalar_rules: Vec<ScalarRule<SP>>,
     collect_rules: Vec<CollectRule<SP>>,
     mapping_rules: Vec<MappingRule<SP>>,
     send_bc_rules: Vec<SendBCRule<SP>>,
     send_dm_rules: Vec<SendDMRule<SP>>,
-    arguments: BTreeMap<String, ScalarArgumentTag>,
+    constants: Vec<ConstantTag>,
 }
 
 impl<SP: SessionParameters> Ruleset<SP> {
-    pub fn new(output_node: &OutputNode<SP>, private_inputs: &BTreeSet<String>) -> Result<Self, RuntimeError> {
+    pub fn new(output_node: AnyNode<SP>) -> Result<Self, RuntimeError> {
         let output_tag = output_node.store_in();
 
         let propagated_groups = PropagatedGroups::new(&AnyNode::from(output_node.get_strong_ref()))?;
@@ -136,21 +131,21 @@ impl<SP: SessionParameters> Ruleset<SP> {
         let mut send_dm_rules = Vec::new();
         let mut expected_messages = BTreeMap::new();
 
-        let mut arguments = BTreeMap::new();
+        let mut constants = Vec::new();
 
         // Nodes can be iterated in any order here, but we do leaves first to make the sequence of rules more logical
         // in case someone has to look at it during debugging.
         for node in AnyNode::from(output_node.get_strong_ref()).flattened_leaves_first() {
             match node {
-                AnyNode::ScalarArgument(node) => {
+                AnyNode::Constant(node) => {
                     let node = node.as_ref();
-                    arguments.insert(node.name.clone(), node.store_in.clone());
+                    constants.push(node.store_in.clone());
                 }
                 AnyNode::ComputeScalar(node) => {
                     scalar_rules.push(ScalarRule::new_compute(node.as_ref()));
                 }
                 AnyNode::ComputeMapping(node) => {
-                    let on_error = get_on_error(&node, private_inputs);
+                    let on_error = get_on_error(&node);
                     let node = node.as_ref();
                     let possible_ids = propagated_groups.get(&node.store_in)?;
                     mapping_rules.push(MappingRule::new_compute(node, possible_ids, on_error));
@@ -164,7 +159,7 @@ impl<SP: SessionParameters> Ruleset<SP> {
                     mapping_rules.push(MappingRule::new_serialize_and_sign(node, possible_ids));
                 }
                 AnyNode::DeserializeAndCheck(node) => {
-                    let on_error = get_on_error(&node, private_inputs);
+                    let on_error = get_on_error(&node);
                     let node = node.as_ref();
                     let possible_ids = propagated_groups.get(&node.store_in)?;
 
@@ -207,13 +202,13 @@ impl<SP: SessionParameters> Ruleset<SP> {
         }
 
         Ok(Self {
-            output_tag: output_tag.clone(),
+            output_tag: ScalarTag::try_from(output_tag.to_owned()).unwrap(),
             scalar_rules,
             collect_rules,
             mapping_rules,
             send_bc_rules,
             send_dm_rules,
-            arguments,
+            constants,
         })
     }
 
@@ -256,9 +251,7 @@ impl<SP: SessionParameters> Ruleset<SP> {
             rule.update_with_scalar_ready(tag);
         }
 
-        if let ScalarTag::Computed(computed_tag) = tag
-            && computed_tag == &self.output_tag
-        {
+        if tag == &self.output_tag {
             RulesetStateChange::ReachedOutput
         } else {
             RulesetStateChange::NotChanged
@@ -328,11 +321,11 @@ impl<SP: SessionParameters> Ruleset<SP> {
             .or_else(|| self.pop_dm_send_action())
     }
 
-    pub fn arguments(&self) -> &BTreeMap<String, ScalarArgumentTag> {
-        &self.arguments
+    pub fn constants(&self) -> &[ConstantTag] {
+        &self.constants
     }
 
-    pub fn output_tag(&self) -> &ComputedScalarTag {
+    pub fn output_tag(&self) -> &ScalarTag {
         &self.output_tag
     }
 }

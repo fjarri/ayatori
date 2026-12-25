@@ -38,18 +38,12 @@ fn gen_output<SP: SessionParameters>(args: &Args<SP>) -> Result<u64, Unattributa
     Ok(bs.values().copied().sum())
 }
 
-impl<SP: SessionParameters> ExecutableProtocol<SP> for TestProtocol {
+impl<SP: SessionParameters> Protocol<SP> for TestProtocol {
     type PrivateData = ();
     type SharedData = ThresholdGroup<SP::Verifier>;
+    type BuildData = ThresholdGroup<SP::Verifier>;
     type Output = u64;
-
-    fn make_private_inputs(_private_data: &Self::PrivateData) -> PrivateInputs {
-        PrivateInputs::new()
-    }
-
-    fn make_public_inputs(_shared_data: &Self::SharedData) -> PublicInputs {
-        PublicInputs::new()
-    }
+    type OutputNode = TComputeScalar<SP, Self::Output>;
 
     fn make_build_data(shared_data: &Self::SharedData) -> Self::BuildData {
         shared_data.clone()
@@ -58,38 +52,28 @@ impl<SP: SessionParameters> ExecutableProtocol<SP> for TestProtocol {
     fn all_participants(shared_data: &Self::SharedData) -> BTreeSet<SP::Verifier> {
         shared_data.ids().clone()
     }
-}
-
-impl<SP: SessionParameters> ComposableProtocol<SP> for TestProtocol {
-    type BuildData = ThresholdGroup<SP::Verifier>;
-    type OutputNode = Node<ComputeScalar<SP>>;
-
-    fn signature() -> ProtocolSignature {
-        ProtocolSignature::new()
-    }
 
     fn build(
-        _party_build_data: &PartyBuildData<SP>,
-        build_data: &Self::BuildData,
-        _inputs: ArgNodes<SP>,
+        context: &BuildContext<SP, Self>,
+        _inputs: ProtocolInputs<SP, Self>,
     ) -> Result<Self::OutputNode, RuntimeError> {
         let (message_b_out, message_b_in) = broadcast_message::<_, u64>("b");
         let (message_r_out, message_r_in) = broadcast_message::<_, u64>("r");
         let (message_c_out, message_c_in) = broadcast_message::<_, u64>("c");
 
-        let all_parties = build_data;
+        let all_parties = context.build_data();
         let my_b = compute_scalar_with_rng("my_b", sample_value, ());
         let my_r = compute_scalar_with_rng("my_r", sample_nonce, ());
         let my_c = compute_scalar("my_c", commit_to_value, (&my_b, &my_r));
-        let c_broadcasted = message_c_out.send(&my_c, build_data.ids());
+        let c_broadcasted = message_c_out.send(&my_c, context.build_data().ids());
         let c = message_c_in.receive();
         let all_c = collect(&c, all_parties);
         let b_broadcasted = message_b_out
-            .send(&my_b, build_data.ids())
+            .send(&my_b, context.build_data().ids())
             .with_dependency(&c_broadcasted)
             .with_dependency(&all_c);
         let r_broadcasted = message_r_out
-            .send(&my_r, build_data.ids())
+            .send(&my_r, context.build_data().ids())
             .with_dependency(&c_broadcasted)
             .with_dependency(&all_c);
         let b = message_b_in.receive();
@@ -101,7 +85,7 @@ impl<SP: SessionParameters> ComposableProtocol<SP> for TestProtocol {
             .with_dependency(&all_hash_correct)
             .with_dependency(&b_broadcasted)
             .with_dependency(&r_broadcasted);
-        Ok(output.inner())
+        Ok(output)
     }
 }
 

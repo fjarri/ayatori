@@ -3,8 +3,8 @@ use core::fmt::{self, Display};
 
 use super::{
     specific_nodes::{
-        Collect, ComputeMapping, ComputeScalar, DeserializeAndCheck, GeneralizedNode, MergeScalars, Node, NodeId,
-        Receive, ScalarArgument, SendAll, SendBC, SendDM, SerializeAndSignBC, SerializeAndSignDM, SpecificNode,
+        Collect, ComputeMapping, ComputeScalar, Constant, DeserializeAndCheck, GeneralizedNode, MergeScalars, Node,
+        NodeId, Receive, SendAll, SendBC, SendDM, SerializeAndSignBC, SerializeAndSignDM, SpecificNode,
     },
     union_nodes::Dependency,
 };
@@ -135,7 +135,7 @@ define_any_node! {
     /// An expected broadcast message.
     Receive,
     /// An argument to the protocol.
-    ScalarArgument,
+    Constant,
     /// One or both scalar node results merged into one.
     MergeScalars,
 }

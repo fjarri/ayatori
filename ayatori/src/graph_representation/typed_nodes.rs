@@ -4,11 +4,14 @@ use core::marker::PhantomData;
 
 use super::{
     specific_nodes::{
-        Collect, ComputeMapping, ComputeScalar, DeserializeAndCheck, GeneralizedNode, MergeScalars, Node,
+        Collect, ComputeMapping, ComputeScalar, Constant, DeserializeAndCheck, GeneralizedNode, MergeScalars, Node,
     },
     union_nodes::Dependency,
 };
-use crate::{entities::Erasable, traits::SessionParameters};
+use crate::{
+    entities::{ConstantTag, Erasable},
+    traits::SessionParameters,
+};
 
 #[derive_where::derive_where(Debug)]
 pub struct TComputeScalar<SP: SessionParameters, T: Erasable> {
@@ -150,5 +153,28 @@ where
 
     pub(crate) fn inner_ref(&self) -> &Node<MergeScalars<SP>> {
         &self.inner
+    }
+}
+
+#[derive_where::derive_where(Debug)]
+pub struct TConstant<SP: SessionParameters, T: Erasable> {
+    pub(crate) inner: Node<Constant<SP>>,
+    phantom: PhantomData<fn() -> T>,
+}
+
+impl<SP, T> TConstant<SP, T>
+where
+    SP: SessionParameters,
+    T: Erasable,
+{
+    pub(crate) fn new(inner: Node<Constant<SP>>) -> Self {
+        Self {
+            inner,
+            phantom: PhantomData,
+        }
+    }
+
+    pub(crate) fn store_in(&self) -> &ConstantTag {
+        &self.inner.as_ref().store_in
     }
 }

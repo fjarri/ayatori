@@ -56,18 +56,12 @@ fn gen_output<SP: SessionParameters>(args: &Args<SP>) -> Result<(), Unattributab
     Ok(())
 }
 
-impl<SP: SessionParameters> ExecutableProtocol<SP> for TestProtocol {
+impl<SP: SessionParameters> Protocol<SP> for TestProtocol {
     type PrivateData = ();
     type SharedData = ThresholdGroup<SP::Verifier>;
+    type BuildData = ThresholdGroup<SP::Verifier>;
     type Output = ();
-
-    fn make_private_inputs(_private_data: &Self::PrivateData) -> PrivateInputs {
-        PrivateInputs::new()
-    }
-
-    fn make_public_inputs(_shared_data: &Self::SharedData) -> PublicInputs {
-        PublicInputs::new()
-    }
+    type OutputNode = TComputeScalar<SP, Self::Output>;
 
     fn make_build_data(shared_data: &Self::SharedData) -> Self::BuildData {
         shared_data.clone()
@@ -76,26 +70,16 @@ impl<SP: SessionParameters> ExecutableProtocol<SP> for TestProtocol {
     fn all_participants(shared_data: &Self::SharedData) -> BTreeSet<SP::Verifier> {
         shared_data.ids().clone()
     }
-}
-
-impl<SP: SessionParameters> ComposableProtocol<SP> for TestProtocol {
-    type OutputNode = Node<ComputeScalar<SP>>;
-    type BuildData = ThresholdGroup<SP::Verifier>;
-
-    fn signature() -> ProtocolSignature {
-        ProtocolSignature::new()
-    }
 
     fn build(
-        party_build_data: &PartyBuildData<SP>,
-        build_data: &Self::BuildData,
-        _inputs: ArgNodes<SP>,
+        context: &BuildContext<SP, Self>,
+        _inputs: ProtocolInputs<SP, Self>,
     ) -> Result<Self::OutputNode, RuntimeError> {
         let (message_x_out, message_x_in) = broadcast_message::<_, Message1<SP::Verifier>>("x");
         let (message_y_out, message_y_in) = direct_message::<_, Message2<SP::Verifier>>("y");
         let (message_z_out, message_z_in) = direct_message::<_, Message3<SP::Verifier>>("z");
 
-        let all_parties = build_data;
+        let all_parties = context.build_data();
 
         let my_x = compute_scalar("my_x", make_scalar_value, ());
         let x_broadcasted = message_x_out.send(&my_x, all_parties.ids());
@@ -108,7 +92,7 @@ impl<SP: SessionParameters> ComposableProtocol<SP> for TestProtocol {
         let all_y = collect(&y, all_parties);
 
         let mut ids = all_parties.ids().clone();
-        ids.remove(party_build_data.id());
+        ids.remove(context.my_id());
         let my_z_group = ThresholdGroup::new(&ids);
         let my_z = compute_mapping("my_z", make_mapping_elem_sans_me, ());
         let z_sent = send_all(&message_z_out.send(&my_z), my_z_group.ids());
@@ -120,7 +104,7 @@ impl<SP: SessionParameters> ComposableProtocol<SP> for TestProtocol {
             .with_dependency(&y_sent)
             .with_dependency(&z_sent);
 
-        Ok(output.inner())
+        Ok(output)
     }
 }
 

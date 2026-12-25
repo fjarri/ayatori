@@ -19,9 +19,9 @@ use super::{
 };
 use crate::{
     entities::{
-        CollectedTag, ComputedMappingTag, ComputedScalarTag, DeserializeFunction, FullName, LocalSignedBCTag,
-        LocalSignedDMTag, MappingFunction, MergedScalarTag, PartyGroup, ReceivedTag, RemoteSignedTag, RuntimeError,
-        ScalarArgumentTag, ScalarFunction, SenderAttributableVerificationFunction,
+        CollectedTag, ComputedMappingTag, ComputedScalarTag, ConstantTag, DeserializeFunction, FullName,
+        LocalSignedBCTag, LocalSignedDMTag, MappingFunction, MergedScalarTag, PartyGroup, ReceivedTag, RemoteSignedTag,
+        RuntimeError, ScalarFunction, SenderAttributableVerificationFunction,
         SenderAttributableWithRevealMappingFunction, SentAllTag, SentBCTag, SentDMTag, SerdeAdapter,
         SerializeAndSignBCFunction, SerializeAndSignDMFunction, SimpleMappingFunction, SimpleScalarFunction,
         ThirdPartyAttributableMappingFunction, ThirdPartyAttributableScalarFunction,
@@ -839,23 +839,21 @@ impl<SP: SessionParameters> SpecificNode<SP> for Receive<SP> {
 
 /// A leaf node denoting an input argument to the computation graph.
 #[derive_where::derive_where(Debug)]
-pub struct ScalarArgument<SP> {
-    pub(crate) store_in: ScalarArgumentTag,
-    pub(crate) name: String,
+pub struct Constant<SP> {
+    pub(crate) store_in: ConstantTag,
     pub(crate) phantom: PhantomData<fn() -> SP>,
 }
 
-impl<SP: SessionParameters> ShallowClone for ScalarArgument<SP> {
+impl<SP: SessionParameters> ShallowClone for Constant<SP> {
     fn shallow_clone(&self) -> Self {
         Self {
             store_in: self.store_in.clone(),
-            name: self.name.clone(),
             phantom: PhantomData,
         }
     }
 }
 
-impl<SP: SessionParameters> SpecificNode<SP> for ScalarArgument<SP> {
+impl<SP: SessionParameters> SpecificNode<SP> for Constant<SP> {
     fn dependencies(&self) -> &[Dependency<SP>] {
         &[]
     }
@@ -868,10 +866,10 @@ impl<SP: SessionParameters> SpecificNode<SP> for ScalarArgument<SP> {
         core::iter::empty()
     }
 
-    fn with_added_prefix(self, prefix: &str) -> Self {
-        let mut node = self;
-        node.store_in = node.store_in.with_added_prefix(prefix);
-        node
+    fn with_added_prefix(self, _prefix: &str) -> Self {
+        // All constants come from the outside and are not created by the user,
+        // so their names are never prefixed.
+        self
     }
 
     fn with_replacements(self, _replacements: &BTreeMap<usize, AnyNode<SP>>) -> Result<Self, RuntimeError> {
@@ -1097,9 +1095,9 @@ impl<SP: SessionParameters> Display for Receive<SP> {
     }
 }
 
-impl<SP: SessionParameters> Display for ScalarArgument<SP> {
+impl<SP: SessionParameters> Display for Constant<SP> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> Result<(), fmt::Error> {
-        write!(f, "{} = <argument {}>", self.store_in, self.name)
+        write!(f, "{} = <constant {}>", self.store_in, self.store_in)
     }
 }
 

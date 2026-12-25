@@ -18,18 +18,12 @@ fn merging_computation<SP: SessionParameters>(args: &Args<SP>) -> Result<u64, Un
     }
 }
 
-impl<SP: SessionParameters> ExecutableProtocol<SP> for TestProtocol {
+impl<SP: SessionParameters> Protocol<SP> for TestProtocol {
     type PrivateData = ();
     type SharedData = ThresholdGroup<SP::Verifier>;
+    type BuildData = ThresholdGroup<SP::Verifier>;
     type Output = u64;
-
-    fn make_private_inputs(_private_data: &Self::PrivateData) -> PrivateInputs {
-        PrivateInputs::new()
-    }
-
-    fn make_public_inputs(_shared_data: &Self::SharedData) -> PublicInputs {
-        PublicInputs::new()
-    }
+    type OutputNode = TComputeScalar<SP, Self::Output>;
 
     fn make_build_data(shared_data: &Self::SharedData) -> Self::BuildData {
         shared_data.clone()
@@ -38,25 +32,15 @@ impl<SP: SessionParameters> ExecutableProtocol<SP> for TestProtocol {
     fn all_participants(shared_data: &Self::SharedData) -> BTreeSet<SP::Verifier> {
         shared_data.ids().clone()
     }
-}
-
-impl<SP: SessionParameters> ComposableProtocol<SP> for TestProtocol {
-    type OutputNode = Node<ComputeScalar<SP>>;
-    type BuildData = ThresholdGroup<SP::Verifier>;
-
-    fn signature() -> ProtocolSignature {
-        ProtocolSignature::new()
-    }
 
     fn build(
-        _party_build_data: &PartyBuildData<SP>,
-        _build_data: &Self::BuildData,
-        _inputs: ArgNodes<SP>,
+        _context: &BuildContext<SP, Self>,
+        _inputs: ProtocolInputs<SP, Self>,
     ) -> Result<Self::OutputNode, RuntimeError> {
         let (my_x, my_y) = compute_forked_scalar("x-or-y", "my_x", "my_y", forking_computation, ());
         let merged = merge_scalars(&my_x, &my_y);
         let output = compute_scalar("output", merging_computation, (&merged,));
-        Ok(output.inner())
+        Ok(output)
     }
 }
 

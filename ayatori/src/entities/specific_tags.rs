@@ -159,12 +159,6 @@ define_tag_type!(
 );
 
 define_tag_type!(
-    /// Scalar argument to a protocol.
-    "arg({0})"
-    ScalarArgumentTag, Scalar(ScalarTag/ScalarTagRef::Argument), new
-);
-
-define_tag_type!(
     /// A locally computed value coming from an explicit computation/verification node
     /// (not from serialization/deserialization).
     /// The name of the tag will come from what the user provided when creating the node.
@@ -333,6 +327,50 @@ impl<'a> From<&'a CollectedTag> for ScalarTagRef<'a> {
 
 impl<'a> From<&'a CollectedTag> for AnyTagRef<'a> {
     fn from(source: &'a CollectedTag) -> Self {
+        Self::Scalar(ScalarTagRef::from(source))
+    }
+}
+
+/// Scalar argument to a protocol.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub(crate) struct ConstantTag {
+    // Note: this tag is always a leaf node, so it is never prefixed.
+    // Thus its name is not a `FullName`
+    name: String,
+}
+
+impl Display for ConstantTag {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> Result<(), fmt::Error> {
+        write!(f, "constant({})", self.name)
+    }
+}
+
+impl ConstantTag {
+    pub fn new(name: &str) -> Self {
+        Self { name: name.into() }
+    }
+}
+
+impl From<ConstantTag> for ScalarTag {
+    fn from(source: ConstantTag) -> Self {
+        Self::Constant(source)
+    }
+}
+
+impl From<ConstantTag> for AnyTag {
+    fn from(source: ConstantTag) -> Self {
+        Self::Scalar(ScalarTag::from(source))
+    }
+}
+
+impl<'a> From<&'a ConstantTag> for ScalarTagRef<'a> {
+    fn from(source: &'a ConstantTag) -> Self {
+        Self::Constant(source)
+    }
+}
+
+impl<'a> From<&'a ConstantTag> for AnyTagRef<'a> {
+    fn from(source: &'a ConstantTag) -> Self {
         Self::Scalar(ScalarTagRef::from(source))
     }
 }

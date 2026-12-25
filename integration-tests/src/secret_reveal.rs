@@ -126,18 +126,12 @@ fn gen_output<SP: SessionParameters>(args: &Args<SP>) -> Result<BTreeMap<SP::Ver
     Ok(xs.iter().map(|(k, v)| ((*k).clone(), **v)).collect())
 }
 
-impl<SP: SessionParameters> ExecutableProtocol<SP> for TestProtocol {
+impl<SP: SessionParameters> Protocol<SP> for TestProtocol {
     type PrivateData = ();
     type SharedData = ThresholdGroup<SP::Verifier>;
+    type BuildData = ThresholdGroup<SP::Verifier>;
     type Output = BTreeMap<SP::Verifier, u64>;
-
-    fn make_private_inputs(_private_data: &Self::PrivateData) -> PrivateInputs {
-        PrivateInputs::new()
-    }
-
-    fn make_public_inputs(_shared_data: &Self::SharedData) -> PublicInputs {
-        PublicInputs::new()
-    }
+    type OutputNode = TComputeScalar<SP, Self::Output>;
 
     fn make_build_data(shared_data: &Self::SharedData) -> Self::BuildData {
         shared_data.clone()
@@ -146,25 +140,15 @@ impl<SP: SessionParameters> ExecutableProtocol<SP> for TestProtocol {
     fn all_participants(shared_data: &Self::SharedData) -> BTreeSet<SP::Verifier> {
         shared_data.ids().clone()
     }
-}
-
-impl<SP: SessionParameters> ComposableProtocol<SP> for TestProtocol {
-    type OutputNode = Node<ComputeScalar<SP>>;
-    type BuildData = ThresholdGroup<SP::Verifier>;
-
-    fn signature() -> ProtocolSignature {
-        ProtocolSignature::new()
-    }
 
     fn build(
-        _party_build_data: &PartyBuildData<SP>,
-        build_data: &Self::BuildData,
-        _inputs: ArgNodes<SP>,
+        context: &BuildContext<SP, Self>,
+        inputs: ProtocolInputs<SP, Self>,
     ) -> Result<Self::OutputNode, RuntimeError> {
         let (message_x_out, message_x_in) = direct_message::<_, u64>("X");
         let (message_y_out, message_y_in) = direct_message::<_, u64>("Y");
         let (message_c_out, message_c_in) = direct_message::<_, u64>("C");
-        let all_parties = build_data;
+        let all_parties = context.build_data();
 
         let all_parties_const = constant("all_parties", all_parties.clone());
         let my_x_map = compute_scalar_with_rng("x_map", gen_secrets, (&all_parties_const,)); // {x_i,[]}
@@ -218,7 +202,7 @@ impl<SP: SessionParameters> ComposableProtocol<SP> for TestProtocol {
         let output = compute_scalar("output", gen_output, (&collect(&x_decrypted, all_parties),))
             .with_dependency(&collect(&x_verified, all_parties));
 
-        Ok(output.inner())
+        Ok(output)
     }
 }
 
