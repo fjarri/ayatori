@@ -26,7 +26,7 @@ pub enum PrivateData {
     NotSender,
 }
 
-impl<SP: SessionParameters> ExecutableProtocol<SP> for ReliableBroadcast<Value> {
+impl<SP: SessionParameters> Protocol<SP> for ReliableBroadcast<Value> {
     type PrivateData = PrivateData;
     type SharedData = BuildData<SP>;
     type Output = Option<Value>;

@@ -14,21 +14,21 @@ use crate::{
         AnyTag, EvidenceVerdict, MappingTag, Message, MessageId, RuntimeError, SenderError, SenderErrorWithReveal,
         SessionId, SignedValue, StoredThirdPartyError, VerificationError, VerifiedValue,
     },
-    graph_representation::{AnyNode, ArgNodes, ComputeMappingKind, PartyBuildData},
+    graph_representation::{AnyNode, BuildContext, ComputeMappingKind, ProtocolInputs, TComputeScalarArg},
     traced_error::{Traceable, TraceableResult},
-    traits::{ExecutableProtocol, SessionParameters},
+    traits::{Protocol, SessionParameters},
 };
 
 /// Evidence of malicious behavior of a protocol participant,
 /// verifiable by anyone having access to the shared public data used during the protocol's execution.
 #[derive_where::derive_where(Debug, Clone, Serialize, Deserialize)]
-pub struct Evidence<SP: SessionParameters, P: ExecutableProtocol<SP>> {
+pub struct Evidence<SP: SessionParameters, P: Protocol<SP>> {
     session_id: SessionId<SP>,
     guilty_party: SP::Verifier,
     kind: EvidenceKind<SP, P>,
 }
 
-impl<SP: SessionParameters, P: ExecutableProtocol<SP>> Evidence<SP, P> {
+impl<SP: SessionParameters, P: Protocol<SP>> Evidence<SP, P> {
     pub(crate) fn new(session_id: &SessionId<SP>, guilty_party: &SP::Verifier, kind: EvidenceKind<SP, P>) -> Self {
         Self {
             session_id: session_id.clone(),
@@ -64,14 +64,14 @@ impl<SP: SessionParameters, P: ExecutableProtocol<SP>> Evidence<SP, P> {
 }
 
 #[derive_where::derive_where(Debug, Clone, Serialize, Deserialize)]
-pub(crate) enum EvidenceKind<SP: SessionParameters, P: ExecutableProtocol<SP>> {
+pub(crate) enum EvidenceKind<SP: SessionParameters, P: Protocol<SP>> {
     SenderError(SenderErrorEvidence<SP, P>),
     SenderErrorWithReveal(SenderErrorWithRevealEvidence<SP, P>),
     ConflictingMessages(ConflictingMessagesEvidence<SP>),
     ThirdPartyError(ThirdPartyErrorEvidence<SP, P>),
 }
 
-impl<SP: SessionParameters, P: ExecutableProtocol<SP>> EvidenceKind<SP, P> {
+impl<SP: SessionParameters, P: Protocol<SP>> EvidenceKind<SP, P> {
     pub fn verify(
         &self,
         session_id: &SessionId<SP>,
@@ -173,7 +173,7 @@ impl<SP: SessionParameters> ConflictingMessagesEvidence<SP> {
 }
 
 #[derive_where::derive_where(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct SenderErrorEvidence<SP: SessionParameters, P: ExecutableProtocol<SP>> {
+pub(crate) struct SenderErrorEvidence<SP: SessionParameters, P: Protocol<SP>> {
     reported_by: SP::Verifier,
     failed_at: MappingTag,
     signed_values: Vec<SignedValue<SP>>,
@@ -181,7 +181,7 @@ pub(crate) struct SenderErrorEvidence<SP: SessionParameters, P: ExecutableProtoc
     phantom: PhantomData<fn() -> P>,
 }
 
-impl<SP: SessionParameters, P: ExecutableProtocol<SP>> SenderErrorEvidence<SP, P> {
+impl<SP: SessionParameters, P: Protocol<SP>> SenderErrorEvidence<SP, P> {
     pub fn new(
         reported_by: &SP::Verifier,
         failed_at: &MappingTag,
@@ -221,14 +221,14 @@ impl<SP: SessionParameters, P: ExecutableProtocol<SP>> SenderErrorEvidence<SP, P
     }
 }
 
-impl<SP: SessionParameters, P: ExecutableProtocol<SP>> From<SenderErrorEvidence<SP, P>> for EvidenceKind<SP, P> {
+impl<SP: SessionParameters, P: Protocol<SP>> From<SenderErrorEvidence<SP, P>> for EvidenceKind<SP, P> {
     fn from(source: SenderErrorEvidence<SP, P>) -> Self {
         Self::SenderError(source)
     }
 }
 
 #[derive_where::derive_where(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct SenderErrorWithRevealEvidence<SP: SessionParameters, P: ExecutableProtocol<SP>> {
+pub(crate) struct SenderErrorWithRevealEvidence<SP: SessionParameters, P: Protocol<SP>> {
     reported_by: SP::Verifier,
     failed_at: MappingTag,
     signed_values: Vec<SignedValue<SP>>,
@@ -236,7 +236,7 @@ pub(crate) struct SenderErrorWithRevealEvidence<SP: SessionParameters, P: Execut
     phantom: PhantomData<fn() -> P>,
 }
 
-impl<SP: SessionParameters, P: ExecutableProtocol<SP>> SenderErrorWithRevealEvidence<SP, P> {
+impl<SP: SessionParameters, P: Protocol<SP>> SenderErrorWithRevealEvidence<SP, P> {
     pub fn new(
         reported_by: &SP::Verifier,
         failed_at: &MappingTag,
@@ -276,15 +276,13 @@ impl<SP: SessionParameters, P: ExecutableProtocol<SP>> SenderErrorWithRevealEvid
     }
 }
 
-impl<SP: SessionParameters, P: ExecutableProtocol<SP>> From<SenderErrorWithRevealEvidence<SP, P>>
-    for EvidenceKind<SP, P>
-{
+impl<SP: SessionParameters, P: Protocol<SP>> From<SenderErrorWithRevealEvidence<SP, P>> for EvidenceKind<SP, P> {
     fn from(source: SenderErrorWithRevealEvidence<SP, P>) -> Self {
         Self::SenderErrorWithReveal(source)
     }
 }
 
-fn run_evidence_verification_session<SP: SessionParameters, P: ExecutableProtocol<SP>>(
+fn run_evidence_verification_session<SP: SessionParameters, P: Protocol<SP>>(
     mut session: Session<SP, P>,
     session_verifier: &SP::Verifier,
     guilty_party: &SP::Verifier,
@@ -370,14 +368,14 @@ fn run_evidence_verification_session<SP: SessionParameters, P: ExecutableProtoco
 }
 
 #[derive_where::derive_where(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct ThirdPartyErrorEvidence<SP: SessionParameters, P: ExecutableProtocol<SP>> {
+pub(crate) struct ThirdPartyErrorEvidence<SP: SessionParameters, P: Protocol<SP>> {
     reported_by: SP::Verifier,
     failed_at: AnyTag,
     error: StoredThirdPartyError<SP>,
     phantom: PhantomData<fn() -> (SP, P)>,
 }
 
-impl<SP: SessionParameters, P: ExecutableProtocol<SP>> ThirdPartyErrorEvidence<SP, P> {
+impl<SP: SessionParameters, P: Protocol<SP>> ThirdPartyErrorEvidence<SP, P> {
     pub fn new(reported_by: &SP::Verifier, failed_at: &AnyTag, error: StoredThirdPartyError<SP>) -> Self {
         Self {
             reported_by: reported_by.clone(),
@@ -397,13 +395,11 @@ impl<SP: SessionParameters, P: ExecutableProtocol<SP>> ThirdPartyErrorEvidence<S
         guilty_party: &SP::Verifier,
         shared_data: &P::SharedData,
     ) -> Result<EvidenceVerdict, RuntimeError> {
-        let build_data = P::make_build_data(shared_data);
-        let signature = P::signature();
-        let arg_nodes = ArgNodes::new(&signature);
-        let party_build_data = PartyBuildData::new(&self.reported_by);
-        let output = P::build(&party_build_data, &build_data, arg_nodes)
-            .or_with_context(|| "Failed to build the protocol graph".into())?;
-        let any_node = Into::<AnyNode<SP>>::into(output);
+        let context = BuildContext::new(&self.reported_by, shared_data);
+        let inputs = ProtocolInputs::new();
+
+        let output = P::build(&context, inputs).or_with_context(|| "Failed to build the protocol graph".into())?;
+        let any_node = Into::<AnyNode<SP>>::into(output.erase());
         let Some(node) = any_node.find_subnode(self.failed_at.as_ref()) else {
             return Ok(EvidenceVerdict::invalid(format!(
                 "Could not find subnode {}",
@@ -425,7 +421,7 @@ impl<SP: SessionParameters, P: ExecutableProtocol<SP>> ThirdPartyErrorEvidence<S
     }
 }
 
-impl<SP: SessionParameters, P: ExecutableProtocol<SP>> From<ThirdPartyErrorEvidence<SP, P>> for EvidenceKind<SP, P> {
+impl<SP: SessionParameters, P: Protocol<SP>> From<ThirdPartyErrorEvidence<SP, P>> for EvidenceKind<SP, P> {
     fn from(source: ThirdPartyErrorEvidence<SP, P>) -> Self {
         Self::ThirdPartyError(source)
     }

@@ -19,9 +19,9 @@ use super::{
 };
 use crate::{
     entities::{
-        CollectedTag, ComputedMappingTag, ComputedScalarTag, DeserializeFunction, FullName, LocalSignedBCTag,
-        LocalSignedDMTag, MappingFunction, MergedScalarTag, PartyGroup, ReceivedTag, RemoteSignedTag, RuntimeError,
-        ScalarArgumentTag, ScalarFunction, SenderAttributableVerificationFunction,
+        CollectedTag, ComputedMappingTag, ComputedScalarTag, ConstantTag, DeserializeFunction, FullName,
+        LocalSignedBCTag, LocalSignedDMTag, MappingFunction, MergedScalarTag, PartyGroup, ReceivedTag, RemoteSignedTag,
+        RuntimeError, ScalarFunction, SenderAttributableVerificationFunction,
         SenderAttributableWithRevealMappingFunction, SentAllTag, SentBCTag, SentDMTag, SerdeAdapter,
         SerializeAndSignBCFunction, SerializeAndSignDMFunction, SimpleMappingFunction, SimpleScalarFunction,
         ThirdPartyAttributableMappingFunction, ThirdPartyAttributableScalarFunction,
@@ -199,7 +199,7 @@ impl<SP: SessionParameters> ComputeScalarKind<SP> {
 pub struct ComputeScalar<SP: SessionParameters> {
     pub(crate) store_in: ComputedScalarTag,
     pub(crate) kind: ComputeScalarKind<SP>,
-    pub(crate) args: BTreeMap<String, ComputeScalarArg<SP>>,
+    pub(crate) args: Vec<ComputeScalarArg<SP>>,
     pub(crate) dependencies: Vec<Dependency<SP>>,
 }
 
@@ -219,7 +219,7 @@ impl<SP: SessionParameters> ShallowClone for ComputeScalar<SP> {
         Self {
             store_in: self.store_in.clone(),
             kind: self.kind.shallow_clone(),
-            args: args_to_owned(&self.args),
+            args: node_slice_to_owned(&self.args),
             dependencies: node_slice_to_owned(&self.dependencies),
         }
     }
@@ -237,7 +237,7 @@ impl<SP: SessionParameters> SpecificNode<SP> for ComputeScalar<SP> {
     }
 
     fn all_args(&self) -> impl Iterator<Item = AnyNode<SP>> {
-        arg_map_to_any_iter(&self.args)
+        arg_list_to_any_iter(&self.args)
     }
 
     fn with_added_prefix(self, prefix: &str) -> Self {
@@ -248,7 +248,7 @@ impl<SP: SessionParameters> SpecificNode<SP> for ComputeScalar<SP> {
 
     fn with_replacements(self, replacements: &BTreeMap<usize, AnyNode<SP>>) -> Result<Self, RuntimeError> {
         let mut node = self;
-        replace_in_btreemap(&mut node.args, replacements)
+        replace_in_slice(&mut node.args, replacements)
             .or_with_context(|| format!("Failed to replace nodes in the arguments of node `{}`", node.store_in))?;
         node.kind = node.kind.with_replacements(&node.store_in, replacements);
         replace_in_slice(&mut node.dependencies, replacements).or_with_context(|| {
@@ -387,7 +387,7 @@ pub(crate) enum ComputeMappingKind<SP: SessionParameters> {
     WithReveal {
         function: SenderAttributableWithRevealMappingFunction<SP>,
         verification: SenderAttributableVerificationFunction<SP>,
-        verification_args: BTreeMap<String, ComputeMappingArg<SP>>,
+        verification_args: Vec<ComputeMappingArg<SP>>,
     },
     ThirdPartyAttributable {
         function: ThirdPartyAttributableMappingFunction<SP>,
@@ -408,7 +408,7 @@ impl<SP: SessionParameters> ComputeMappingKind<SP> {
             } => Self::WithReveal {
                 function: function.clone(),
                 verification: verification.clone(),
-                verification_args: args_to_owned(verification_args),
+                verification_args: node_slice_to_owned(verification_args),
             },
             Self::ThirdPartyAttributable { function, verification } => Self::ThirdPartyAttributable {
                 function: function.clone(),
@@ -426,7 +426,7 @@ impl<SP: SessionParameters> ComputeMappingKind<SP> {
         match &mut kind {
             Self::Simple { .. } | Self::ThirdPartyAttributable { .. } => {}
             Self::WithReveal { verification_args, .. } => {
-                replace_in_btreemap(verification_args, replacements).or_with_context(|| {
+                replace_in_slice(verification_args, replacements).or_with_context(|| {
                     format!("Failed to replace nodes in the verification arguments of node `{store_in}`")
                 })?;
             }
@@ -439,7 +439,7 @@ impl<SP: SessionParameters> ComputeMappingKind<SP> {
 #[derive_where::derive_where(Debug)]
 pub struct ComputeMapping<SP: SessionParameters> {
     pub(crate) store_in: ComputedMappingTag,
-    pub(crate) args: BTreeMap<String, ComputeMappingArg<SP>>,
+    pub(crate) args: Vec<ComputeMappingArg<SP>>,
     pub(crate) kind: ComputeMappingKind<SP>,
     pub(crate) dependencies: Vec<Dependency<SP>>,
 }
@@ -462,7 +462,7 @@ impl<SP: SessionParameters> ShallowClone for ComputeMapping<SP> {
     fn shallow_clone(&self) -> Self {
         Self {
             store_in: self.store_in.clone(),
-            args: args_to_owned(&self.args),
+            args: node_slice_to_owned(&self.args),
             kind: self.kind.shallow_clone(),
             dependencies: node_slice_to_owned(&self.dependencies),
         }
@@ -485,7 +485,7 @@ impl<SP: SessionParameters> SpecificNode<SP> for ComputeMapping<SP> {
             ComputeMappingKind::Simple { .. } | ComputeMappingKind::ThirdPartyAttributable { .. } => None,
             ComputeMappingKind::WithReveal { verification_args, .. } => Some(verification_args),
         };
-        arg_map_to_any_iter(&self.args).chain(more_args.into_iter().flat_map(arg_map_to_any_iter))
+        arg_list_to_any_iter(&self.args).chain(more_args.into_iter().flat_map(|args| arg_list_to_any_iter(args)))
     }
 
     fn with_added_prefix(self, prefix: &str) -> Self {
@@ -496,7 +496,7 @@ impl<SP: SessionParameters> SpecificNode<SP> for ComputeMapping<SP> {
 
     fn with_replacements(self, replacements: &BTreeMap<usize, AnyNode<SP>>) -> Result<Self, RuntimeError> {
         let mut node = self;
-        replace_in_btreemap(&mut node.args, replacements)
+        replace_in_slice(&mut node.args, replacements)
             .or_with_context(|| format!("Failed to replace nodes in the arguments of node `{}`", node.store_in))?;
         node.kind = node.kind.with_replacements(&node.store_in, replacements)?;
         replace_in_slice(&mut node.dependencies, replacements).or_with_context(|| {
@@ -839,23 +839,21 @@ impl<SP: SessionParameters> SpecificNode<SP> for Receive<SP> {
 
 /// A leaf node denoting an input argument to the computation graph.
 #[derive_where::derive_where(Debug)]
-pub struct ScalarArgument<SP> {
-    pub(crate) store_in: ScalarArgumentTag,
-    pub(crate) name: String,
+pub struct Constant<SP> {
+    pub(crate) store_in: ConstantTag,
     pub(crate) phantom: PhantomData<fn() -> SP>,
 }
 
-impl<SP: SessionParameters> ShallowClone for ScalarArgument<SP> {
+impl<SP: SessionParameters> ShallowClone for Constant<SP> {
     fn shallow_clone(&self) -> Self {
         Self {
             store_in: self.store_in.clone(),
-            name: self.name.clone(),
             phantom: PhantomData,
         }
     }
 }
 
-impl<SP: SessionParameters> SpecificNode<SP> for ScalarArgument<SP> {
+impl<SP: SessionParameters> SpecificNode<SP> for Constant<SP> {
     fn dependencies(&self) -> &[Dependency<SP>] {
         &[]
     }
@@ -868,10 +866,10 @@ impl<SP: SessionParameters> SpecificNode<SP> for ScalarArgument<SP> {
         core::iter::empty()
     }
 
-    fn with_added_prefix(self, prefix: &str) -> Self {
-        let mut node = self;
-        node.store_in = node.store_in.with_added_prefix(prefix);
-        node
+    fn with_added_prefix(self, _prefix: &str) -> Self {
+        // All constants come from the outside and are not created by the user,
+        // so their names are never prefixed.
+        self
     }
 
     fn with_replacements(self, _replacements: &BTreeMap<usize, AnyNode<SP>>) -> Result<Self, RuntimeError> {
@@ -935,14 +933,14 @@ impl<SP: SessionParameters> SpecificNode<SP> for MergeScalars<SP> {
     }
 }
 
-fn display_args<SP, T>(args: &BTreeMap<String, T>) -> String
+fn display_args<SP, T>(args: &[T]) -> String
 where
     SP: SessionParameters,
     AnyNode<SP>: From<T>,
     T: GeneralizedNode,
 {
     args.iter()
-        .map(|(name, arg)| format!("{}={}", name, AnyNode::from(arg.get_strong_ref()).store_in()))
+        .map(|arg| AnyNode::from(arg.get_strong_ref()).store_in().to_string())
         .join(", ")
 }
 
@@ -1097,9 +1095,9 @@ impl<SP: SessionParameters> Display for Receive<SP> {
     }
 }
 
-impl<SP: SessionParameters> Display for ScalarArgument<SP> {
+impl<SP: SessionParameters> Display for Constant<SP> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> Result<(), fmt::Error> {
-        write!(f, "{} = <argument {}>", self.store_in, self.name)
+        write!(f, "{} = <constant {}>", self.store_in, self.store_in)
     }
 }
 
@@ -1124,25 +1122,16 @@ where
     core::iter::once(AnyNode::from(arg.get_strong_ref()))
 }
 
-fn arg_map_to_any_iter<SP, N>(args: &BTreeMap<String, N>) -> impl Iterator<Item = AnyNode<SP>>
+fn arg_list_to_any_iter<SP, N>(args: &[N]) -> impl Iterator<Item = AnyNode<SP>>
 where
     SP: SessionParameters,
     N: GeneralizedNode,
     AnyNode<SP>: From<N>,
 {
-    args.values().map(|node| AnyNode::from(node.get_strong_ref()))
+    args.iter().map(|node| AnyNode::from(node.get_strong_ref()))
 }
 
-pub(crate) fn args_to_owned<T>(args: &BTreeMap<String, T>) -> BTreeMap<String, T>
-where
-    T: GeneralizedNode,
-{
-    args.iter()
-        .map(|(name, arg)| (name.clone(), arg.get_strong_ref()))
-        .collect()
-}
-
-fn node_slice_to_owned<T>(nodes: &[T]) -> Vec<T>
+pub(crate) fn node_slice_to_owned<T>(nodes: &[T]) -> Vec<T>
 where
     T: GeneralizedNode,
 {
@@ -1159,20 +1148,6 @@ where
             .get_strong_ref()
             .try_into()
             .map_err(|_| RuntimeError::new("Replacement of an unsupported type"))?;
-    }
-    Ok(())
-}
-
-fn replace_in_btreemap<SP, T>(
-    collection: &mut BTreeMap<String, T>,
-    replacements: &BTreeMap<usize, AnyNode<SP>>,
-) -> Result<(), RuntimeError>
-where
-    SP: SessionParameters,
-    T: GeneralizedNode + TryFrom<AnyNode<SP>>,
-{
-    for node in collection.values_mut() {
-        replace_in_node(node, replacements)?;
     }
     Ok(())
 }

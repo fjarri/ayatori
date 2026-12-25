@@ -25,13 +25,13 @@ use super::{
 use crate::dev::Replacement;
 use crate::{
     entities::{
-        AnyTag, AssociatedData, ComputedScalarTag, Erasable, EvidenceVerdict, FullName, MappingTag, Message, MessageId,
-        RemoteSignedTag, RuntimeError, ScalarTag, SessionId, SignedValue, SpuriousError, Value, VerifiedValue,
+        AnyTag, AssociatedData, Erasable, EvidenceVerdict, FullName, MappingTag, Message, MessageId, RemoteSignedTag,
+        RuntimeError, ScalarTag, SessionId, SignedValue, SpuriousError, Value, VerifiedValue,
     },
     flat_representation::{Action, OnError, Ruleset, RulesetStateChange},
-    graph_representation::{AnyNode, ArgNodes, OutputNode, PartyBuildData, PrivateInputs, PublicInputs},
+    graph_representation::{AnyNode, BuildContext, ComputeScalarArg, ProtocolInputs, TComputeScalarArg},
     traced_error::{Traceable, TraceableResult},
-    traits::{ExecutableProtocol, SessionParameters},
+    traits::{Protocol, SessionParameters},
 };
 
 #[derive_where::derive_where(Debug)]
@@ -43,7 +43,7 @@ pub(crate) struct SessionData<SP: SessionParameters> {
 
 /// A state of a protocol being executed.
 #[derive_where::derive_where(Debug)]
-pub struct Session<SP: SessionParameters, P: ExecutableProtocol<SP>> {
+pub struct Session<SP: SessionParameters, P: Protocol<SP>> {
     ruleset: Ruleset<SP>,
     storage: Storage<SP::Verifier>,
     signer: Option<Arc<SP::Signer>>,
@@ -56,37 +56,34 @@ pub struct Session<SP: SessionParameters, P: ExecutableProtocol<SP>> {
     phantom: PhantomData<fn() -> P>,
 }
 
-fn make_tree<SP, P>(verifier: &SP::Verifier, shared_data: &P::SharedData) -> Result<OutputNode<SP>, RuntimeError>
+fn make_tree<SP, P>(verifier: &SP::Verifier, shared_data: &P::SharedData) -> Result<ComputeScalarArg<SP>, RuntimeError>
 where
     SP: SessionParameters,
-    P: ExecutableProtocol<SP>,
+    P: Protocol<SP>,
 {
-    let build_data = P::make_build_data(shared_data);
-    let signature = P::signature();
-    let arg_nodes = ArgNodes::new(&signature);
-    let party_build_data = PartyBuildData::new(verifier);
-    P::build(&party_build_data, &build_data, arg_nodes).map(Into::into)
+    let context = BuildContext::new(verifier, shared_data);
+    let inputs = ProtocolInputs::new();
+    P::build(&context, inputs).map(|node| node.erase())
 }
 
 impl<SP, P> Session<SP, P>
 where
     SP: SessionParameters,
-    P: ExecutableProtocol<SP>,
+    P: Protocol<SP>,
 {
     fn new_inner(
         id: SessionId<SP>,
         signer: Option<SP::Signer>,
         verifier: &SP::Verifier,
-        output_node: &OutputNode<SP>,
-        private_inputs: PrivateInputs,
+        output_node: &ComputeScalarArg<SP>,
+        private_data: Option<&P::PrivateData>,
         shared_data: &P::SharedData,
     ) -> Result<Self, RuntimeError> {
         let participants = P::all_participants(shared_data);
         let local_participants = BTreeSet::from([verifier.clone()]);
-        let public_inputs = P::make_public_inputs(shared_data);
 
-        let ruleset = Ruleset::new(output_node, &private_inputs.names())
-            .or_with_context(|| "Failed to build the ruleset".into())?;
+        let ruleset =
+            Ruleset::new(AnyNode::from(output_node)).or_with_context(|| "Failed to build the ruleset".into())?;
         let storage = Storage::new();
 
         let data = Arc::new(SessionData {
@@ -108,54 +105,32 @@ where
         };
 
         session
-            .fill_inputs(public_inputs, private_inputs)
+            .fill_inputs(private_data, shared_data)
             .or_with_context(|| "Failed to associate protocol inputs with the input nodes".into())?;
 
         Ok(session)
     }
 
-    fn fill_inputs(&mut self, public_inputs: PublicInputs, private_inputs: PrivateInputs) -> Result<(), RuntimeError> {
-        let arguments = self.ruleset.arguments().clone();
+    fn fill_inputs(
+        &mut self,
+        private_data: Option<&P::PrivateData>,
+        shared_data: &P::SharedData,
+    ) -> Result<(), RuntimeError> {
+        let protocol_inputs = ProtocolInputs::<SP, P>::new();
 
-        let public_values = public_inputs.into_inner();
-        let private_values = private_inputs.into_inner();
-
-        let public_names = public_values.keys().collect::<BTreeSet<_>>();
-        let private_names = private_values.keys().collect::<BTreeSet<_>>();
-
-        if !public_names.is_disjoint(&private_names) {
-            let mut intersection = public_names.intersection(&private_names);
-            return Err(RuntimeError::new(format!(
-                "Intersecting names in public and private arguments: {}",
-                intersection.join(", ")
-            )));
+        if let Some(private_data) = private_data {
+            self.add_scalar(
+                &ScalarTag::from(protocol_inputs.private().store_in().clone()),
+                Value::new(private_data.clone()),
+            )
+            .or_with_context(|| format!("Failed to add the private data to the storage"))?;
         }
 
-        let arguments_given = public_names.union(&private_names).copied().collect::<BTreeSet<_>>();
-        let arguments_required = arguments.keys().collect::<BTreeSet<_>>();
-
-        // Note: we are allowing some arguments to be unused.
-
-        if !arguments_required.is_subset(&arguments_given) {
-            let missing_args = arguments_required.difference(&arguments_given).join(", ");
-            return Err(RuntimeError::new(format!(
-                "Some arguments required by the graph are not given: {missing_args}",
-            )));
-        }
-
-        for (name, value) in public_values {
-            if let Some(store_in) = arguments.get(&name) {
-                self.add_scalar(&ScalarTag::from(store_in.clone()), value)
-                    .or_with_context(|| format!("Failed to add the private input `{store_in}` to the storage"))?;
-            }
-        }
-
-        for (name, value) in private_values {
-            if let Some(store_in) = arguments.get(&name) {
-                self.add_scalar(&ScalarTag::from(store_in.clone()), value)
-                    .or_with_context(|| format!("Failed to add the public input `{store_in}` to the storage"))?;
-            }
-        }
+        self.add_scalar(
+            &ScalarTag::from(protocol_inputs.shared().store_in().clone()),
+            Value::new(shared_data.clone()),
+        )
+        .or_with_context(|| format!("Failed to add the shared data to the storage"))?;
 
         Ok(())
     }
@@ -170,8 +145,14 @@ where
         let verifier = signer.verifying_key();
         let output_node = make_tree::<SP, P>(&verifier, shared_data)
             .or_with_context(|| "Failed to build the protocol graph".into())?;
-        let private_inputs = P::make_private_inputs(private_data);
-        Self::new_inner(id, Some(signer), &verifier, &output_node, private_inputs, shared_data)
+        Self::new_inner(
+            id,
+            Some(signer),
+            &verifier,
+            &output_node,
+            Some(private_data),
+            shared_data,
+        )
     }
 
     pub(crate) fn new_with_reproduction_subtree(
@@ -187,7 +168,14 @@ where
         let output_node = AnyNode::from(full_graph)
             .get_reproduction_subtree(subtree_root, guilty_party, associated_data)
             .or_with_context(|| format!("Failed to extract the reproduction subtree for node `{subtree_root}`"))?;
-        Self::new_inner(id, None, reported_by, &output_node, PrivateInputs::new(), shared_data)
+        Self::new_inner(
+            id,
+            None,
+            reported_by,
+            &ComputeScalarArg::from(output_node),
+            None,
+            shared_data,
+        )
     }
 
     /// Creates a new session applying some replacements to the node graph (for testing purposes).
@@ -207,8 +195,14 @@ where
                 .apply(&output_node)
                 .or_with_context(|| format!("Failed to apply the replacement for node `{}`", output_node.store_in()))?;
         }
-        let private_inputs = P::make_private_inputs(private_data);
-        Self::new_inner(id, Some(signer), &verifier, &output_node, private_inputs, shared_data)
+        Self::new_inner(
+            id,
+            Some(signer),
+            &verifier,
+            &output_node,
+            Some(private_data),
+            shared_data,
+        )
     }
 
     /// Returns the identity of the party associated with the session.
@@ -310,11 +304,10 @@ where
         }
     }
 
-    pub(crate) fn get_output<T: Erasable + Clone>(&self, output_tag: &ComputedScalarTag) -> Result<T, RuntimeError> {
-        let tag = ScalarTag::from(output_tag.clone());
+    pub(crate) fn get_output<T: Erasable + Clone>(&self, output_tag: &ScalarTag) -> Result<T, RuntimeError> {
         let value = self
             .storage
-            .get_scalar(&tag)
+            .get_scalar(&output_tag)
             .or_with_context(|| "Failed to get the output value from storage".into())?;
         value
             .downcast::<T>()
@@ -518,12 +511,12 @@ fn collect_evidence<SP: SessionParameters>(
 
 /// A wrapper for a session that has reached the output.
 #[derive_where::derive_where(Debug)]
-pub struct ReachedOutputSession<SP: SessionParameters, P: ExecutableProtocol<SP>>(Session<SP, P>);
+pub struct ReachedOutputSession<SP: SessionParameters, P: Protocol<SP>>(Session<SP, P>);
 
 impl<SP, P> ReachedOutputSession<SP, P>
 where
     SP: SessionParameters,
-    P: ExecutableProtocol<SP>,
+    P: Protocol<SP>,
 {
     /// Destroys the session and returns the report containing the output
     /// and recorded failures of remote parties (if any).
@@ -546,7 +539,7 @@ where
 impl<SP, P> AsRef<Session<SP, P>> for ReachedOutputSession<SP, P>
 where
     SP: SessionParameters,
-    P: ExecutableProtocol<SP>,
+    P: Protocol<SP>,
 {
     fn as_ref(&self) -> &Session<SP, P> {
         &self.0
@@ -555,7 +548,7 @@ where
 
 /// Possible results of attempting to finalize a session.
 #[derive_where::derive_where(Debug)]
-pub enum SessionState<SP: SessionParameters, P: ExecutableProtocol<SP>> {
+pub enum SessionState<SP: SessionParameters, P: Protocol<SP>> {
     /// The session is in progress.
     ///
     /// Continue working with the returned session object.
@@ -627,7 +620,7 @@ impl<SP: SessionParameters> core::error::Error for DuplicateMessagesError<SP> {}
 
 /// The results of a session.
 #[derive_where::derive_where(Debug, Clone)]
-pub struct SessionReport<SP: SessionParameters, P: ExecutableProtocol<SP>> {
+pub struct SessionReport<SP: SessionParameters, P: Protocol<SP>> {
     /// The session's outcome.
     pub outcome: SessionOutcome<SP, P>,
     /// The provable attributable errors registered during the execution.
@@ -638,7 +631,7 @@ pub struct SessionReport<SP: SessionParameters, P: ExecutableProtocol<SP>> {
     pub external_bans: BTreeMap<SP::Verifier, String>,
 }
 
-impl<SP: SessionParameters, P: ExecutableProtocol<SP>> SessionReport<SP, P> {
+impl<SP: SessionParameters, P: Protocol<SP>> SessionReport<SP, P> {
     /// Returns the protocol's output if the session was successful.
     pub fn success(self) -> Option<P::Output> {
         if let SessionOutcome::Success(output) = self.outcome {
@@ -661,7 +654,7 @@ impl<SP: SessionParameters, P: ExecutableProtocol<SP>> SessionReport<SP, P> {
 /// Possible session outcomes.
 #[derive_where::derive_where(Debug, Clone)]
 #[derive(displaydoc::Display)]
-pub enum SessionOutcome<SP: SessionParameters, P: ExecutableProtocol<SP>> {
+pub enum SessionOutcome<SP: SessionParameters, P: Protocol<SP>> {
     /// Reached the output successfully.
     #[displaydoc("Success: {0:?}")]
     Success(P::Output),

@@ -8,7 +8,7 @@ pub use crate::{
         ReachedOutputSession, SendTask, Session, SessionOutcome, SessionReport, SessionRunnerConfiguration,
         SessionState, SessionUpdate, Task, UnfinishableOutcome,
     },
-    traits::{ExecutableProtocol, SessionParameters},
+    traits::{Protocol, SessionParameters},
 };
 
 #[cfg(feature = "tokio")]

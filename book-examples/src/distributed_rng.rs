@@ -41,10 +41,10 @@ impl<SP: SessionParameters> ComposableProtocol<SP> for DistributedRng {
         let my_b = compute_scalar_with_rng(
             "my_b",
             |rng, args| {
-                let x = args.get::<u32>("x")?;
+                let x = args.get::<u32>(0)?;
                 Ok(rng.try_next_u32().unwrap() % x)
             },
-            &[("x", x.into())],
+            (&x,),
         );
         // ANCHOR_END: build-b
 
@@ -52,10 +52,10 @@ impl<SP: SessionParameters> ComposableProtocol<SP> for DistributedRng {
         let my_r = compute_scalar_with_rng(
             "my_r",
             |rng, args| {
-                let y = args.get::<u32>("y")?;
+                let y = args.get::<u32>(0)?;
                 Ok(rng.try_next_u32().unwrap() % y)
             },
-            &[("y", y.into())],
+            (&y,),
         );
         // ANCHOR_END: build-r
 
@@ -63,11 +63,11 @@ impl<SP: SessionParameters> ComposableProtocol<SP> for DistributedRng {
         let my_c = compute_scalar(
             "my_c",
             |args| {
-                let b = args.get::<u32>("b")?;
-                let r = args.get::<u32>("r")?;
+                let b = args.get::<u32>(0)?;
+                let r = args.get::<u32>(1)?;
                 Ok(b + r)
             },
-            &[("b", (&my_b).into()), ("r", (&my_r).into())],
+            (&my_b, &my_r),
         );
         // ANCHOR_END: build-c
 
@@ -78,19 +78,21 @@ impl<SP: SessionParameters> ComposableProtocol<SP> for DistributedRng {
         // ANCHOR_END: build-send-c
 
         // ANCHOR: build-collect-c
-        let all_c = collect(&c, threshold_parties).with_dependency(&c_broadcasted);
+        let all_c = collect(&c, threshold_parties);
         // ANCHOR_END: build-collect-c
 
         // ANCHOR: build-send-b-r
         let (message_b_out, message_b_in) = broadcast_message::<_, u32>("b");
         let b_broadcasted = message_b_out
             .send(&my_b, all_parties)
+            .with_dependency(&c_broadcasted)
             .with_dependency(&all_c);
         let b = message_b_in.receive();
 
         let (message_r_out, message_r_in) = broadcast_message::<_, u32>("r");
         let r_broadcasted = message_r_out
             .send(&my_r, all_parties)
+            .with_dependency(&c_broadcasted)
             .with_dependency(&all_c);
         let r = message_r_in.receive();
         // ANCHOR_END: build-send-b-r
@@ -104,16 +106,16 @@ impl<SP: SessionParameters> ComposableProtocol<SP> for DistributedRng {
                 if id == args.my_id() {
                     return Ok(());
                 }
-                let b = args.get::<u32>("b")?;
-                let r = args.get::<u32>("r")?;
-                let c = args.get::<u32>("c")?;
+                let b = args.get::<u32>(1)?;
+                let r = args.get::<u32>(2)?;
+                let c = args.get::<u32>(0)?;
                 if b + r == *c {
                     Ok(())
                 } else {
                     Err(SenderError::new("b + r != c").into())
                 }
             },
-            &[("c", (&c).into()), ("b", (&b).into()), ("r", (&r).into())],
+            (&c, &b, &r),
         );
         // ANCHOR_END: build-check-commitment
 
@@ -125,20 +127,20 @@ impl<SP: SessionParameters> ComposableProtocol<SP> for DistributedRng {
         let output = compute_scalar(
             "output",
             |args| {
-                let bs = args.get_map::<u32>("b")?;
-                let x = args.get::<u32>("x")?;
+                let bs = args.get_map::<u32>(0)?;
+                let x = args.get::<u32>(1)?;
                 Ok(bs.values().copied().sum::<u32>() % x)
             },
-            &[("b", (&all_b).into()), ("x", x.into())],
+            (&all_b, &x),
         )
         .with_dependency(&all_commitments_correct);
-        Ok(output)
+        Ok(output.inner())
         // ANCHOR_END: build-finalize
     }
 }
 
 // ANCHOR: executable-private-data
-impl<SP: SessionParameters> ExecutableProtocol<SP> for DistributedRng {
+impl<SP: SessionParameters> Protocol<SP> for DistributedRng {
     type PrivateData = u32;
 
     fn make_private_inputs(private_data: &Self::PrivateData) -> PrivateInputs {

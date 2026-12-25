@@ -95,7 +95,7 @@ You will notice that because of Rust's strictly typed nature, very limited refle
 
 First we will get the protocol inputs --- the build data, and the nodes for `x` and `y`.
 ```rust,ignore
-{{#include ../../book-examples/src/distributed_rng.rs:build-get-inputs}}
+{{#include ../../book-examples/src/distributed_rng.rs:build-inputs}}
 ```
 
 Now we can create the random number share `b`:
@@ -107,11 +107,11 @@ translates to
 {{#include ../../book-examples/src/distributed_rng.rs:build-b}}
 ```
 [`compute_scalar_with_rng`](protocol_author_api::compute_scalar_with_rng) is a scalar computation node constructor.
-We pass it a function that will be called when the node is being executed, and the external `x` argument.
-Arguments aree associated with names, and these names are used to fetch the actual values of the arguments from the [`Args`](protocol_author_api::Args) object inside the function during execution.
-Note that you need to specify the type of the argument (`u32`), and it will be checked in runtime (unfortunately, a compile-time check is currently unavailable, and is impossible without some macro magic).
+We pass it a function that will be called when the node is being executed, and the list of arguments (here, just the external `x`).
+The arguments are positional: inside the function, the actual values are fetched from the [`Args`](protocol_author_api::Args) object by their position in the list, so `args.get(0)` returns the value of `x`.
+Note that you need to specify the type of the argument (`u32`), and it will be checked in runtime (unfortunately, a compile-time check is currently unavailable).
 
-The `.into()` calls convert the specific argument nodes into [`ComputeScalarArg`](protocol_author_api::ComputeScalarArg) enums, and the final `.into()` converts the list into a [`ComputeScalarArgs`](protocol_author_api::ComputeScalarArgs) enum.
+The `.into()` calls convert the specific argument nodes into [`ComputeScalarArg`](protocol_author_api::ComputeScalarArg) enums, and the final `.into()` converts the list into a [`ComputeScalarArgs`](protocol_author_api::ComputeScalarArgs) object.
 These conversions statically ensure that the arguments have correct node types (since not every node can be an argument to a scalar computation).
 
 The nonce `r` is created in the same way:
@@ -189,7 +189,7 @@ which translates to
 ```rust,ignore
 {{#include ../../book-examples/src/distributed_rng.rs:build-check-commitment}}
 ```
-When for some ID, `b[ID]`, `r[ID]`, and `c[ID]` are available, the closure will be called with the arguments `b`, `r`, and `c` set to these values.
+When for some ID, `c[ID]`, `b[ID]`, and `r[ID]` are available, the closure will be called with the arguments at positions 0, 1, and 2 set to these values.
 If the check fails, we return a new [`SenderError`](protocol_author_api::SenderError), because the party that sent mismatched values is at fault.
 
 Note that if an error is returned, the result is *not* saved to `commitment_correct`, and therefore the following `collect` will never be able to execute (since it requires elements from all parties).
@@ -210,7 +210,7 @@ which translates to
 ```
 
 An important detail here is the usage of [`Args::get_map`](protocol_author_api::Args::get_map).
-Since the argument `b` comes from the node `all_b`, which is a result of `collect()`, its value is not just an opaque value as a computation result would be, but a `BTreeMap<Id, T>`, where `T` must be specified by the user when calling `get_map()`.
+Since the first argument comes from the node `all_b`, which is a result of `collect()`, its value is not just an opaque value as a computation result would be, but a `BTreeMap<Id, T>`, where `T` must be specified by the user when calling `get_map()`.
 
 
 ## `ExecutableProtocol` implementation

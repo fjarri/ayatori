@@ -18,8 +18,8 @@ pub(crate) use function::{
     UnattributableScalarFunctionWithRng,
 };
 pub(crate) use specific_tags::{
-    CollectedTag, ComputedMappingTag, ComputedScalarTag, LocalSignedBCTag, LocalSignedDMTag, MergedScalarTag,
-    ReceivedTag, RemoteSignedTag, ScalarArgumentTag, SentAllTag, SentBCTag, SentDMTag,
+    CollectedTag, ComputedMappingTag, ComputedScalarTag, ConstantTag, LocalSignedBCTag, LocalSignedDMTag,
+    MergedScalarTag, ReceivedTag, RemoteSignedTag, SentAllTag, SentBCTag, SentDMTag,
 };
 pub(crate) use union_tags::{AnyTag, AnyTagRef, MappingTag, MappingTagRef, ScalarTag, ScalarTagRef};
 pub(crate) use value::Value;

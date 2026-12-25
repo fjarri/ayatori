@@ -9,13 +9,12 @@ use core::fmt::Write;
 
 use super::{
     any_node::AnyNode,
-    args::BoundProtocolArgs,
-    constructors::collect,
+    constructors::collect_erased,
     specific_nodes::{
         ComputeMapping, ComputeMappingKind, ComputeScalar, ComputeScalarKind, GeneralizedNode, Node, NodeId,
-        args_to_owned,
+        node_slice_to_owned,
     },
-    union_nodes::{CollectArg, ComputeScalarArg, OutputNode},
+    union_nodes::{CollectArg, ComputeScalarArg},
 };
 use crate::{
     entities::{
@@ -29,10 +28,7 @@ use crate::{
 
 #[derive(Debug)]
 pub(crate) enum Reproducibility {
-    Available {
-        arguments: BTreeSet<String>,
-        messages: BTreeSet<FullName>,
-    },
+    Available { messages: BTreeSet<FullName> },
     NotAvailable,
 }
 
@@ -61,14 +57,14 @@ impl<SP: SessionParameters> AnyNode<SP> {
     /// returns a `Reproducibility::Available` with the required arguments and messages.
     /// Otherwise, returns a `Reproducibility::NoteAvailable`.
     pub(crate) fn reproducibility(&self) -> Reproducibility {
-        let mut arguments = BTreeSet::<String>::new();
+        // TODO: split private data and shared data constants
         let mut messages = BTreeSet::<FullName>::new();
 
         let subnodes = if let Self::ComputeMapping(node) = self
             && let ComputeMappingKind::WithReveal { verification_args, .. } = &node.as_ref().kind
         {
             let args = verification_args
-                .values()
+                .iter()
                 .map(GeneralizedNode::get_strong_ref)
                 .map(Self::from);
             UnorderedIterator::new_with_nodes(args, true)
@@ -120,13 +116,13 @@ impl<SP: SessionParameters> AnyNode<SP> {
                 Self::Receive(node) => {
                     messages.insert(node.as_ref().message_name.clone());
                 }
-                Self::ScalarArgument(node) => {
-                    arguments.insert(node.as_ref().name.clone());
+                Self::Constant(_node) => {
+                    // TODO: check if it's private data in which case repro is not available
                 }
             }
         }
 
-        Reproducibility::Available { arguments, messages }
+        Reproducibility::Available { messages }
     }
 
     fn flattened(&self) -> UnorderedIterator<SP> {
@@ -168,7 +164,7 @@ impl<SP: SessionParameters> AnyNode<SP> {
         tag: &MappingTag,
         guilty_party: &SP::Verifier,
         associated_data: Option<&AssociatedData<SP>>,
-    ) -> Result<OutputNode<SP>, RuntimeError> {
+    ) -> Result<Node<ComputeScalar<SP>>, RuntimeError> {
         let node = self
             .find_subnode(AnyTagRef::Mapping(tag.as_ref()))
             .ok_or_else(|| RuntimeError::new(format!("Node {tag} was not found")))?;
@@ -183,7 +179,7 @@ impl<SP: SessionParameters> AnyNode<SP> {
         {
             let associated_data = associated_data.clone();
             let verification = verification.clone();
-            Self::from(Node::new(ComputeMapping {
+            Node::new(ComputeMapping {
                 store_in: node.as_ref().store_in.clone(),
                 kind: ComputeMappingKind::Simple {
                     function: SimpleMappingFunction::Unattributable(UnattributableMappingFunction::new_with_name(
@@ -191,16 +187,16 @@ impl<SP: SessionParameters> AnyNode<SP> {
                         move |id, args| Ok(Value::new(verification.call(id, args, &associated_data)?)),
                     )),
                 },
-                args: args_to_owned(verification_args),
+                args: node_slice_to_owned(verification_args),
                 dependencies: Vec::new(),
-            }))
+            })
         } else if associated_data.is_none()
             && let Self::ComputeMapping(node) = node
             && let ComputeMappingKind::Simple { function } = &node.as_ref().kind
             && let SimpleMappingFunction::SenderAttributable(function) = function
         {
             let function = function.clone();
-            Self::from(Node::new(ComputeMapping {
+            Node::new(ComputeMapping {
                 store_in: node.as_ref().store_in.clone(),
                 kind: ComputeMappingKind::Simple {
                     function: SimpleMappingFunction::Unattributable(UnattributableMappingFunction::new_with_name(
@@ -215,19 +211,19 @@ impl<SP: SessionParameters> AnyNode<SP> {
                         },
                     )),
                 },
-                args: args_to_owned(&node.as_ref().args),
+                args: node_slice_to_owned(&node.as_ref().args),
                 dependencies: Vec::new(),
-            }))
+            })
         } else {
             return Err(RuntimeError::new("Unexpected node type"));
         };
 
-        let node =
-            CollectArg::try_from(node.tree_without_dependencies()).expect("the node is convertible to CollectArg");
+        let node = CollectArg::try_from(Self::from(node).tree_without_dependencies())
+            .expect("the node is convertible to CollectArg");
 
         // The output must be a scalar node, and `node` is a mapping node.
         // So we wrap it in a collect.
-        let collected = collect(node, &ThresholdGroup::new(&BTreeSet::from([guilty_party.clone()])));
+        let collected = collect_erased(node, &ThresholdGroup::new(&BTreeSet::from([guilty_party.clone()])));
 
         // This is a bit of a hack.
         // To make the node tree suitable for a ruleset generation, the root node must be a scalar computation node.
@@ -239,15 +235,15 @@ impl<SP: SessionParameters> AnyNode<SP> {
                 "Expected the root node to have a `ComputedScalar` tag",
             ));
         };
-        let arg_name = "value";
         let guilty_party = guilty_party.clone();
-        let wrapped = OutputNode::ComputeScalar(Node::new(ComputeScalar {
+        // TODO: can we use standard constructors here?
+        let wrapped = Node::new(ComputeScalar {
             store_in: original_output_tag,
             kind: ComputeScalarKind::Simple {
                 function: SimpleScalarFunction::Unattributable(UnattributableScalarFunction::new_with_name(
                     "<evidence_verification_output>",
                     move |args| {
-                        let map = args.get_map::<EvidenceVerdict>(arg_name)?;
+                        let map = args.get_map::<EvidenceVerdict>(0)?;
                         let verdict: &EvidenceVerdict = map
                             .get(&guilty_party)
                             .ok_or_else(|| RuntimeError::new("Guilty party entry not found"))?;
@@ -255,9 +251,9 @@ impl<SP: SessionParameters> AnyNode<SP> {
                     },
                 )),
             },
-            args: [(arg_name.into(), ComputeScalarArg::Collect(collected.get_strong_ref()))].into(),
+            args: vec![ComputeScalarArg::Collect(collected)],
             dependencies: Vec::new(),
-        }));
+        });
 
         Ok(wrapped)
     }
@@ -287,16 +283,6 @@ impl<SP: SessionParameters> AnyNode<SP> {
     pub(crate) fn tree_with_added_prefix(&self, prefix: &str) -> Self {
         self.mutated_tree(|node| Ok(node.with_added_prefix(prefix)))
             .expect("the closure is infallible")
-    }
-
-    pub(crate) fn with_substituted_arguments(&self, arguments: &BoundProtocolArgs<SP>) -> Result<Self, RuntimeError> {
-        self.mutated_tree(|node| {
-            Ok(if let Self::ScalarArgument(node) = node {
-                arguments.get(&node.as_ref().name)?.get_strong_ref()
-            } else {
-                node
-            })
-        })
     }
 
     #[cfg(feature = "dev")]

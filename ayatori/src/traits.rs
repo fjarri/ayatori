@@ -6,13 +6,11 @@ use signature::{DigestVerifier, Keypair, RandomizedDigestSigner, digest::FixedOu
 
 use crate::{
     entities::{Erasable, RuntimeError},
-    graph_representation::{
-        AnyNode, ArgNodes, OutputNode, PartyBuildData, PrivateInputs, ProtocolSignature, PublicInputs,
-    },
+    graph_representation::{BuildContext, ProtocolInputs, TComputeScalarArg},
 };
 
 #[cfg(doc)]
-use crate::{protocol_author_api::call_protocol, protocol_user_api::Session};
+use crate::protocol_user_api::Session;
 
 /// An ID of a protocol participant.
 pub trait PartyId:
@@ -72,46 +70,35 @@ pub trait SessionParameters: 'static {
 }
 
 /// Defines a protocol executable by a [`Session`].
-pub trait ExecutableProtocol<SP: SessionParameters>: ComposableProtocol<SP, OutputNode: Into<OutputNode<SP>>> {
+pub trait Protocol<SP: SessionParameters>: 'static {
     /// Public data shared by all the participants.
-    type SharedData;
+    type SharedData: Clone + Erasable;
 
     /// Private party-specific data.
-    type PrivateData;
+    type PrivateData: Clone + Erasable;
+
+    /// The subset of shared data available when building the protocol.
+    type BuildData: Debug + Sized;
 
     /// Protocol output.
     // The `Clone` bound is necessary to downcast the erased value to a typed one when the session is ready to finalize;
     // we cannot guarantee that there is only one reference to it at that point.
     type Output: Clone + Erasable;
 
-    /// Decomposes the shared data object into public inputs to the protocol.
-    fn make_public_inputs(shared_data: &Self::SharedData) -> PublicInputs;
-
-    /// Decomposes the private data object into private inputs to the protocol.
-    fn make_private_inputs(private_data: &Self::PrivateData) -> PrivateInputs;
-
-    /// Reduces the shared data object to the data available at graph build time.
-    fn make_build_data(shared_data: &Self::SharedData) -> <Self as ComposableProtocol<SP>>::BuildData;
+    // TODO: its own trait?
+    // TODO: since the output is fixed here, do we need a separate Output?
+    type OutputNode: TComputeScalarArg<SP, Type = Self::Output>;
 
     /// Returns the set of all participants of the protocol.
+    // TODO: can we merge it into build data somehow?
+    // Also, is it necessary given that now we sign the hash of destinations?
     fn all_participants(shared_data: &Self::SharedData) -> BTreeSet<SP::Verifier>;
-}
 
-/// Defines a protocol that can be called as a subprotocol via [`call_protocol`].
-pub trait ComposableProtocol<SP: SessionParameters>: 'static {
-    /// Public shared data available at graph build time.
-    type BuildData;
+    fn make_build_data(shared_data: &Self::SharedData) -> Self::BuildData;
 
-    /// The type of the output node of the protocol.
-    type OutputNode: Into<AnyNode<SP>> + TryFrom<AnyNode<SP>>;
-
-    /// Declares the protocol signature.
-    fn signature() -> ProtocolSignature;
-
-    /// Builds the protocol graph.
+    /// Builds the protocol graph, returning its output node.
     fn build(
-        party_build_data: &PartyBuildData<SP>,
-        build_data: &Self::BuildData,
-        inputs: ArgNodes<SP>,
+        context: &BuildContext<SP, Self>,
+        inputs: ProtocolInputs<SP, Self>,
     ) -> Result<Self::OutputNode, RuntimeError>;
 }
