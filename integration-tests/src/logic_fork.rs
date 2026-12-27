@@ -22,8 +22,7 @@ impl<SP: SessionParameters> Protocol<SP> for TestProtocol {
     type PrivateData = ();
     type SharedData = ThresholdGroup<SP::Verifier>;
     type BuildData = ThresholdGroup<SP::Verifier>;
-    type Output = u64;
-    type OutputNode = TComputeScalar<SP, Self::Output>;
+    type OutputNode = TComputeScalar<SP, u64>;
 
     fn make_build_data(shared_data: &Self::SharedData) -> Self::BuildData {
         shared_data.clone()

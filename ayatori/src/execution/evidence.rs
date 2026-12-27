@@ -14,7 +14,7 @@ use crate::{
         AnyTag, EvidenceVerdict, MappingTag, Message, MessageId, RuntimeError, SenderError, SenderErrorWithReveal,
         SessionId, SignedValue, StoredThirdPartyError, VerificationError, VerifiedValue,
     },
-    graph_representation::{AnyNode, BuildContext, ComputeMappingKind, ProtocolInputs, TComputeScalarArg},
+    graph_representation::{AnyNode, BuildContext, ComputeMappingKind, ProtocolInputs, ProtocolOutput},
     traced_error::{Traceable, TraceableResult},
     traits::{Protocol, SessionParameters},
 };
@@ -399,7 +399,7 @@ impl<SP: SessionParameters, P: Protocol<SP>> ThirdPartyErrorEvidence<SP, P> {
         let inputs = ProtocolInputs::new();
 
         let output = P::build(&context, inputs).or_with_context(|| "Failed to build the protocol graph".into())?;
-        let any_node = Into::<AnyNode<SP>>::into(output.erase());
+        let any_node = Into::<AnyNode<SP>>::into(output.into_untyped());
         let Some(node) = any_node.find_subnode(self.failed_at.as_ref()) else {
             return Ok(EvidenceVerdict::invalid(format!(
                 "Could not find subnode {}",

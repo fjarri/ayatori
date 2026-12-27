@@ -111,7 +111,8 @@ impl<T> Node<T> {
     }
 }
 
-pub(crate) type NodeId = usize;
+// TODO: can be hidden when the related threads are sealed
+pub type NodeId = usize;
 
 pub(crate) trait SpecificNode<SP: SessionParameters>: Sized {
     fn dependencies(&self) -> &[Dependency<SP>];

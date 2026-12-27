@@ -6,7 +6,7 @@ use signature::{DigestVerifier, Keypair, RandomizedDigestSigner, digest::FixedOu
 
 use crate::{
     entities::{Erasable, RuntimeError},
-    graph_representation::{BuildContext, ProtocolInputs, TComputeScalarArg},
+    graph_representation::{BuildContext, ProtocolInputs, ProtocolOutput},
 };
 
 #[cfg(doc)]
@@ -80,20 +80,15 @@ pub trait Protocol<SP: SessionParameters>: 'static {
     /// The subset of shared data available when building the protocol.
     type BuildData: Debug + Sized;
 
-    /// Protocol output.
-    // The `Clone` bound is necessary to downcast the erased value to a typed one when the session is ready to finalize;
-    // we cannot guarantee that there is only one reference to it at that point.
-    type Output: Clone + Erasable;
-
-    // TODO: its own trait?
-    // TODO: since the output is fixed here, do we need a separate Output?
-    type OutputNode: TComputeScalarArg<SP, Type = Self::Output>;
+    /// The output node of this protocol.
+    type OutputNode: ProtocolOutput<SP>;
 
     /// Returns the set of all participants of the protocol.
     // TODO: can we merge it into build data somehow?
     // Also, is it necessary given that now we sign the hash of destinations?
     fn all_participants(shared_data: &Self::SharedData) -> BTreeSet<SP::Verifier>;
 
+    /// Creates the build data of the protocol out of its shared data.
     fn make_build_data(shared_data: &Self::SharedData) -> Self::BuildData;
 
     /// Builds the protocol graph, returning its output node.

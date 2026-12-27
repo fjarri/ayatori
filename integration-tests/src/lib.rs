@@ -11,8 +11,6 @@ pub mod distributed_rng;
 pub mod evidence_generation;
 pub mod logic_fork;
 pub mod messages;
-// TODO: temporarily commented out since ComposableProtocol is going away, and it's too much work to implement
-// support for types crossing the protocol boundary.
-//pub mod nested_protocol;
+pub mod nested_protocol;
 pub mod secret_reveal;
 pub mod tokio;

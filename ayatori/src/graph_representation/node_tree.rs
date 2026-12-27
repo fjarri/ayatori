@@ -14,7 +14,7 @@ use super::{
         ComputeMapping, ComputeMappingKind, ComputeScalar, ComputeScalarKind, GeneralizedNode, Node, NodeId,
         node_slice_to_owned,
     },
-    union_nodes::{CollectArg, ComputeScalarArg},
+    union_nodes::{CollectArg, ComputeScalarArg, OutputNode},
 };
 use crate::{
     entities::{
@@ -155,7 +155,7 @@ impl<SP: SessionParameters> AnyNode<SP> {
     }
 
     fn tree_without_dependencies(&self) -> Self {
-        self.mutated_tree(|node| Ok(node.without_dependencies()))
+        self.mutated_tree(|node| Ok(node.without_dependencies()), &[])
             .expect("the closure is infallible")
     }
 
@@ -164,7 +164,7 @@ impl<SP: SessionParameters> AnyNode<SP> {
         tag: &MappingTag,
         guilty_party: &SP::Verifier,
         associated_data: Option<&AssociatedData<SP>>,
-    ) -> Result<Node<ComputeScalar<SP>>, RuntimeError> {
+    ) -> Result<OutputNode<SP>, RuntimeError> {
         let node = self
             .find_subnode(AnyTagRef::Mapping(tag.as_ref()))
             .ok_or_else(|| RuntimeError::new(format!("Node {tag} was not found")))?;
@@ -255,14 +255,18 @@ impl<SP: SessionParameters> AnyNode<SP> {
             dependencies: Vec::new(),
         });
 
-        Ok(wrapped)
+        Ok(OutputNode::from(wrapped))
     }
 
-    fn mutated_tree(&self, f: impl Fn(Self) -> Result<Self, RuntimeError>) -> Result<Self, RuntimeError> {
+    fn mutated_tree(
+        &self,
+        f: impl Fn(Self) -> Result<Self, RuntimeError>,
+        stop_at: &[NodeId],
+    ) -> Result<Self, RuntimeError> {
         let mut replacement_nodes = BTreeMap::new();
 
         // The root node will be processed separately
-        for node in LeavesFirstIterator::new_with_nodes(self.all_args_and_dependencies()) {
+        for node in LeavesFirstIterator::new_with_nodes(self.all_args_and_dependencies(), stop_at) {
             let old_id = node.id();
             let store_in = node.store_in().to_owned();
             let new_node = f(node)
@@ -280,20 +284,23 @@ impl<SP: SessionParameters> AnyNode<SP> {
             .with_replacements(&replacement_nodes)
     }
 
-    pub(crate) fn tree_with_added_prefix(&self, prefix: &str) -> Self {
-        self.mutated_tree(|node| Ok(node.with_added_prefix(prefix)))
+    pub(crate) fn tree_with_added_prefix(&self, prefix: &str, stop_at: &[NodeId]) -> Self {
+        self.mutated_tree(|node| Ok(node.with_added_prefix(prefix)), stop_at)
             .expect("the closure is infallible")
     }
 
     #[cfg(feature = "dev")]
     pub(crate) fn with_replaced_subnode(&self, old_subnode: &Self, new_subnode: &Self) -> Self {
-        self.mutated_tree(|node| {
-            Ok(if node.id() == old_subnode.id() {
-                new_subnode.get_strong_ref()
-            } else {
-                node
-            })
-        })
+        self.mutated_tree(
+            |node| {
+                Ok(if node.id() == old_subnode.id() {
+                    new_subnode.get_strong_ref()
+                } else {
+                    node
+                })
+            },
+            &[],
+        )
         .expect("the closure is infallible")
     }
 }
@@ -359,10 +366,10 @@ impl<SP: SessionParameters> LeavesFirstIterator<SP> {
         }
     }
 
-    fn new_with_nodes(roots: impl Iterator<Item = AnyNode<SP>>) -> Self {
+    fn new_with_nodes(roots: impl Iterator<Item = AnyNode<SP>>, stop_at: &[NodeId]) -> Self {
         Self {
             queue: roots.collect(),
-            emitted: BTreeSet::new(),
+            emitted: BTreeSet::from_iter(stop_at.iter().copied()),
         }
     }
 }

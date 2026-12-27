@@ -130,8 +130,7 @@ impl<SP: SessionParameters> Protocol<SP> for TestProtocol {
     type PrivateData = ();
     type SharedData = ThresholdGroup<SP::Verifier>;
     type BuildData = ThresholdGroup<SP::Verifier>;
-    type Output = BTreeMap<SP::Verifier, u64>;
-    type OutputNode = TComputeScalar<SP, Self::Output>;
+    type OutputNode = TComputeScalar<SP, BTreeMap<SP::Verifier, u64>>;
 
     fn make_build_data(shared_data: &Self::SharedData) -> Self::BuildData {
         shared_data.clone()
@@ -143,7 +142,7 @@ impl<SP: SessionParameters> Protocol<SP> for TestProtocol {
 
     fn build(
         context: &BuildContext<SP, Self>,
-        inputs: ProtocolInputs<SP, Self>,
+        _inputs: ProtocolInputs<SP, Self>,
     ) -> Result<Self::OutputNode, RuntimeError> {
         let (message_x_out, message_x_in) = direct_message::<_, u64>("X");
         let (message_y_out, message_y_in) = direct_message::<_, u64>("Y");

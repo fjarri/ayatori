@@ -6,13 +6,17 @@ use serde::{Deserialize, Serialize};
 use super::{
     specific_nodes::{
         Collect, ComputeMapping, ComputeMappingKind, ComputeScalar, ComputeScalarKind, Constant, DeserializeAndCheck,
-        GeneralizedNode, MergeScalars, Node, Receive, SendAll, SendBC, SendDM, SerializeAndSignBC, SerializeAndSignDM,
+        GeneralizedNode, MergeScalars, Node, NodeId, Receive, SendAll, SendBC, SendDM, SerializeAndSignBC,
+        SerializeAndSignDM,
     },
     typed_args::{
         TBroadcastArg, TCollectArg, TComputeMappingArg, TComputeMappingArgs, TComputeScalarArg, TComputeScalarArgs,
         TDirectMessageArg,
     },
-    typed_nodes::{TCollect, TComputeMapping, TComputeScalar, TDeserializeAndCheck, TMergeScalars},
+    typed_nodes::{
+        SubprotocolArg, SubprotocolOutput, TCollect, TComputeMapping, TComputeScalar, TConstant, TDeserializeAndCheck,
+        TMergeScalars,
+    },
     union_nodes::CollectArg,
 };
 use crate::{
@@ -27,7 +31,6 @@ use crate::{
         UnattributableError, UnattributableMappingFunction, UnattributableMappingFunctionWithRng,
         UnattributableOptionalScalarFunction, UnattributableScalarFunction, UnattributableScalarFunctionWithRng, Value,
     },
-    protocol_author_api::TConstant,
     traced_error::TraceableResult,
     traits::SessionParameters,
 };
@@ -670,12 +673,30 @@ pub fn merge_scalars<SP: SessionParameters, L: Erasable, R: Erasable>(
     TMergeScalars::new(node)
 }
 
-/*
-/// Builds a protocol and integrates it into the current graph.
-pub fn with_prefix<SP: SessionParameters, N>(
-    prefix: &str,
-    node: N,
-) -> Result<N, RuntimeError> {
-    // TODO:
+pub trait SubprotocolArgs {
+    // TODO: move this to a sealed trait
+    fn ids(&self) -> Vec<NodeId>;
 }
-*/
+
+// TODO: implement for a number of tuples
+impl<T1: SubprotocolArg> SubprotocolArgs for (&T1,) {
+    fn ids(&self) -> Vec<NodeId> {
+        vec![self.0.id()]
+    }
+}
+
+// TODO: is it better as a `Subprotocol` trait?
+// TODO: can we implement it with macros so that `f` took separate arguments and not a tuple?
+/// Builds a subgraph and integrates it into the current graph.
+///
+/// The node names of the graph returned by `f` will be prefixed with `prefix`.
+pub fn call_protocol<F, A, B, T>(prefix: &str, f: F, build_data: B, args: A) -> Result<T, RuntimeError>
+where
+    A: SubprotocolArgs,
+    F: Fn(B, A) -> Result<T, RuntimeError>,
+    T: SubprotocolOutput,
+{
+    let argument_ids = args.ids();
+    let root = f(build_data, args)?;
+    root.tree_with_added_prefix(prefix, &argument_ids)
+}

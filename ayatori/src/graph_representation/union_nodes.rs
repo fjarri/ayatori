@@ -202,6 +202,16 @@ define_node_union!(
 );
 
 define_node_union!(
+    /// Possible output nodes of an [`ExecutableGraph`].
+    OutputNode
+    ScalarTagRef<'_>
+    {
+        /// A result of a scalar computation
+        ComputeScalar,
+    }
+);
+
+define_node_union!(
     /// A possible dependency for a graph node.
     Dependency
     ScalarTagRef<'_>

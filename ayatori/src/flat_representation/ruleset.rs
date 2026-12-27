@@ -10,8 +10,8 @@ use super::{
     rules::{CollectRule, MappingRule, OnError, ScalarRule, SendBCRule, SendDMRule},
 };
 use crate::{
-    entities::{AnyTagRef, ConstantTag, MappingTag, RuntimeError, ScalarTag},
-    graph_representation::{AnyNode, GeneralizedNode, Reproducibility},
+    entities::{AnyTagRef, MappingTag, RuntimeError, ScalarTag},
+    graph_representation::{AnyNode, GeneralizedNode, OutputNode, Reproducibility},
     traits::SessionParameters,
 };
 
@@ -115,14 +115,14 @@ pub(crate) struct Ruleset<SP: SessionParameters> {
     mapping_rules: Vec<MappingRule<SP>>,
     send_bc_rules: Vec<SendBCRule<SP>>,
     send_dm_rules: Vec<SendDMRule<SP>>,
-    constants: Vec<ConstantTag>,
 }
 
 impl<SP: SessionParameters> Ruleset<SP> {
-    pub fn new(output_node: AnyNode<SP>) -> Result<Self, RuntimeError> {
+    pub fn new(output_node: &OutputNode<SP>) -> Result<Self, RuntimeError> {
         let output_tag = output_node.store_in();
+        let output_node = AnyNode::from(output_node.get_strong_ref());
 
-        let propagated_groups = PropagatedGroups::new(&AnyNode::from(output_node.get_strong_ref()))?;
+        let propagated_groups = PropagatedGroups::new(&output_node)?;
 
         let mut scalar_rules = Vec::new();
         let mut collect_rules = Vec::new();
@@ -131,15 +131,12 @@ impl<SP: SessionParameters> Ruleset<SP> {
         let mut send_dm_rules = Vec::new();
         let mut expected_messages = BTreeMap::new();
 
-        let mut constants = Vec::new();
-
         // Nodes can be iterated in any order here, but we do leaves first to make the sequence of rules more logical
         // in case someone has to look at it during debugging.
-        for node in AnyNode::from(output_node.get_strong_ref()).flattened_leaves_first() {
+        for node in output_node.flattened_leaves_first() {
             match node {
-                AnyNode::Constant(node) => {
-                    let node = node.as_ref();
-                    constants.push(node.store_in.clone());
+                AnyNode::Constant(_node) => {
+                    // The values for these will be pre-filled by Session
                 }
                 AnyNode::ComputeScalar(node) => {
                     scalar_rules.push(ScalarRule::new_compute(node.as_ref()));
@@ -202,13 +199,12 @@ impl<SP: SessionParameters> Ruleset<SP> {
         }
 
         Ok(Self {
-            output_tag: ScalarTag::try_from(output_tag.to_owned()).unwrap(),
+            output_tag: output_tag.to_owned(),
             scalar_rules,
             collect_rules,
             mapping_rules,
             send_bc_rules,
             send_dm_rules,
-            constants,
         })
     }
 
@@ -319,10 +315,6 @@ impl<SP: SessionParameters> Ruleset<SP> {
             .or_else(|| self.pop_mapping_action())
             .or_else(|| self.pop_bc_send_action())
             .or_else(|| self.pop_dm_send_action())
-    }
-
-    pub fn constants(&self) -> &[ConstantTag] {
-        &self.constants
     }
 
     pub fn output_tag(&self) -> &ScalarTag {

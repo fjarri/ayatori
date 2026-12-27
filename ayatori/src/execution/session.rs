@@ -29,7 +29,7 @@ use crate::{
         RuntimeError, ScalarTag, SessionId, SignedValue, SpuriousError, Value, VerifiedValue,
     },
     flat_representation::{Action, OnError, Ruleset, RulesetStateChange},
-    graph_representation::{AnyNode, BuildContext, ComputeScalarArg, ProtocolInputs, TComputeScalarArg},
+    graph_representation::{AnyNode, BuildContext, OutputNode, ProtocolInputs, ProtocolOutput},
     traced_error::{Traceable, TraceableResult},
     traits::{Protocol, SessionParameters},
 };
@@ -56,14 +56,14 @@ pub struct Session<SP: SessionParameters, P: Protocol<SP>> {
     phantom: PhantomData<fn() -> P>,
 }
 
-fn make_tree<SP, P>(verifier: &SP::Verifier, shared_data: &P::SharedData) -> Result<ComputeScalarArg<SP>, RuntimeError>
+fn make_tree<SP, P>(verifier: &SP::Verifier, shared_data: &P::SharedData) -> Result<OutputNode<SP>, RuntimeError>
 where
     SP: SessionParameters,
     P: Protocol<SP>,
 {
     let context = BuildContext::new(verifier, shared_data);
     let inputs = ProtocolInputs::new();
-    P::build(&context, inputs).map(|node| node.erase())
+    P::build(&context, inputs).map(ProtocolOutput::into_untyped)
 }
 
 impl<SP, P> Session<SP, P>
@@ -75,15 +75,14 @@ where
         id: SessionId<SP>,
         signer: Option<SP::Signer>,
         verifier: &SP::Verifier,
-        output_node: &ComputeScalarArg<SP>,
+        output_node: &OutputNode<SP>,
         private_data: Option<&P::PrivateData>,
         shared_data: &P::SharedData,
     ) -> Result<Self, RuntimeError> {
         let participants = P::all_participants(shared_data);
         let local_participants = BTreeSet::from([verifier.clone()]);
 
-        let ruleset =
-            Ruleset::new(AnyNode::from(output_node)).or_with_context(|| "Failed to build the ruleset".into())?;
+        let ruleset = Ruleset::new(output_node).or_with_context(|| "Failed to build the ruleset".into())?;
         let storage = Storage::new();
 
         let data = Arc::new(SessionData {
@@ -123,14 +122,14 @@ where
                 &ScalarTag::from(protocol_inputs.private().store_in().clone()),
                 Value::new(private_data.clone()),
             )
-            .or_with_context(|| format!("Failed to add the private data to the storage"))?;
+            .or_with_context(|| "Failed to add the private data to the storage".into())?;
         }
 
         self.add_scalar(
             &ScalarTag::from(protocol_inputs.shared().store_in().clone()),
             Value::new(shared_data.clone()),
         )
-        .or_with_context(|| format!("Failed to add the shared data to the storage"))?;
+        .or_with_context(|| "Failed to add the shared data to the storage".into())?;
 
         Ok(())
     }
@@ -168,14 +167,7 @@ where
         let output_node = AnyNode::from(full_graph)
             .get_reproduction_subtree(subtree_root, guilty_party, associated_data)
             .or_with_context(|| format!("Failed to extract the reproduction subtree for node `{subtree_root}`"))?;
-        Self::new_inner(
-            id,
-            None,
-            reported_by,
-            &ComputeScalarArg::from(output_node),
-            None,
-            shared_data,
-        )
+        Self::new_inner(id, None, reported_by, &output_node, None, shared_data)
     }
 
     /// Creates a new session applying some replacements to the node graph (for testing purposes).
@@ -307,7 +299,7 @@ where
     pub(crate) fn get_output<T: Erasable + Clone>(&self, output_tag: &ScalarTag) -> Result<T, RuntimeError> {
         let value = self
             .storage
-            .get_scalar(&output_tag)
+            .get_scalar(output_tag)
             .or_with_context(|| "Failed to get the output value from storage".into())?;
         value
             .downcast::<T>()
@@ -320,7 +312,7 @@ where
     }
 
     fn finalize_with_success(self) -> Result<SessionReport<SP, P>, RuntimeError> {
-        let result = self.get_output::<P::Output>(self.ruleset.output_tag())?;
+        let result = self.get_output::<<P::OutputNode as ProtocolOutput<SP>>::Type>(self.ruleset.output_tag())?;
         Ok(self.make_report(SessionOutcome::Success(result)))
     }
 
@@ -633,7 +625,7 @@ pub struct SessionReport<SP: SessionParameters, P: Protocol<SP>> {
 
 impl<SP: SessionParameters, P: Protocol<SP>> SessionReport<SP, P> {
     /// Returns the protocol's output if the session was successful.
-    pub fn success(self) -> Option<P::Output> {
+    pub fn success(self) -> Option<<P::OutputNode as ProtocolOutput<SP>>::Type> {
         if let SessionOutcome::Success(output) = self.outcome {
             Some(output)
         } else {
@@ -642,7 +634,7 @@ impl<SP: SessionParameters, P: Protocol<SP>> SessionReport<SP, P> {
     }
 
     /// Returns a reference to the protocol's output if the session was successful.
-    pub fn success_ref(&self) -> Option<&P::Output> {
+    pub fn success_ref(&self) -> Option<&<P::OutputNode as ProtocolOutput<SP>>::Type> {
         if let SessionOutcome::Success(output) = &self.outcome {
             Some(output)
         } else {
@@ -657,7 +649,7 @@ impl<SP: SessionParameters, P: Protocol<SP>> SessionReport<SP, P> {
 pub enum SessionOutcome<SP: SessionParameters, P: Protocol<SP>> {
     /// Reached the output successfully.
     #[displaydoc("Success: {0:?}")]
-    Success(P::Output),
+    Success(<P::OutputNode as ProtocolOutput<SP>>::Type),
     /// Was terminated via [`Session::terminate`].
     #[displaydoc("Manually terminated")]
     ManuallyTerminated,

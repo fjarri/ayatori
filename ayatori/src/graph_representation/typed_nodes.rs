@@ -1,15 +1,18 @@
 #![allow(missing_docs)] // TODO:
 
+use alloc::format;
 use core::marker::PhantomData;
 
 use super::{
+    any_node::AnyNode,
     specific_nodes::{
         Collect, ComputeMapping, ComputeScalar, Constant, DeserializeAndCheck, GeneralizedNode, MergeScalars, Node,
+        NodeId,
     },
-    union_nodes::Dependency,
+    union_nodes::{Dependency, OutputNode},
 };
 use crate::{
-    entities::{ConstantTag, Erasable},
+    entities::{ConstantTag, Erasable, RuntimeError},
     traits::SessionParameters,
 };
 
@@ -45,6 +48,46 @@ where
     #[must_use]
     pub fn with_dependency(self, dependency: impl Into<Dependency<SP>>) -> Self {
         Self::new(self.inner.with_dependency(dependency))
+    }
+}
+
+impl<SP, T> SubprotocolArg for TComputeScalar<SP, T>
+where
+    SP: SessionParameters,
+    T: Erasable,
+{
+    fn id(&self) -> usize {
+        self.inner_ref().id()
+    }
+}
+
+impl<SP, T> SubprotocolOutput for TComputeScalar<SP, T>
+where
+    SP: SessionParameters,
+    T: Erasable,
+{
+    fn tree_with_added_prefix(self, prefix: &str, stop_at: &[usize]) -> Result<Self, RuntimeError> {
+        // TODO: can we make it type-safe here, and push the `try_into()` deeper into the call stack?
+        let node = AnyNode::from(self.inner)
+            .tree_with_added_prefix(prefix, stop_at)
+            .try_into()
+            .map_err(|err| {
+                RuntimeError::new(format!(
+                    "Expected `tree_with_added_prefix` to be type-stable, got {err}"
+                ))
+            })?;
+        Ok(Self::new(node))
+    }
+}
+
+impl<SP, T> ProtocolOutput<SP> for TComputeScalar<SP, T>
+where
+    SP: SessionParameters,
+    T: Erasable + Clone,
+{
+    type Type = T;
+    fn into_untyped(self) -> OutputNode<SP> {
+        OutputNode::from(self.inner)
     }
 }
 
@@ -174,7 +217,30 @@ where
         }
     }
 
+    pub(crate) fn inner_ref(&self) -> &Node<Constant<SP>> {
+        &self.inner
+    }
+
     pub(crate) fn store_in(&self) -> &ConstantTag {
         &self.inner.as_ref().store_in
     }
+}
+
+/// A node that can serve as a subprotocol input.
+pub trait SubprotocolArg {
+    // TODO: hide in a sealed trait
+    fn id(&self) -> NodeId;
+}
+
+/// A node that can be a subprotocol output.
+pub trait SubprotocolOutput: Sized {
+    // TODO: hide in a sealed trait
+    fn tree_with_added_prefix(self, prefix: &str, stop_at: &[NodeId]) -> Result<Self, RuntimeError>;
+}
+
+/// A node that can be a protocol output.
+pub trait ProtocolOutput<SP: SessionParameters> {
+    type Type: Erasable + Clone;
+    // TODO: hide in a sealed trait
+    fn into_untyped(self) -> OutputNode<SP>;
 }

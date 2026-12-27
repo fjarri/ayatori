@@ -20,6 +20,7 @@ impl<SP: SessionParameters, P: Protocol<SP>> BuildContext<SP, P> {
         }
     }
 
+    /// Returns the protocol build data.
     pub fn build_data(&self) -> &P::BuildData {
         &self.build_data
     }
@@ -49,10 +50,14 @@ impl<SP: SessionParameters, P: Protocol<SP>> ProtocolInputs<SP, P> {
         }
     }
 
+    /// Returns the node containing the protocol's private data.
+    #[must_use]
     pub fn private(&self) -> &TConstant<SP, P::PrivateData> {
         &self.private_data
     }
 
+    /// Returns the node containing the protocol's shared data.
+    #[must_use]
     pub fn shared(&self) -> &TConstant<SP, P::SharedData> {
         &self.shared_data
     }

@@ -4,7 +4,7 @@ use alloc::{collections::BTreeMap, vec, vec::Vec};
 
 use super::{
     specific_nodes::GeneralizedNode,
-    typed_nodes::{TCollect, TComputeMapping, TComputeScalar, TMergeScalars},
+    typed_nodes::{TCollect, TComputeMapping, TComputeScalar, TConstant, TMergeScalars},
     union_nodes::{BroadcastArg, CollectArg, ComputeMappingArg, ComputeScalarArg, DirectMessageArg},
 };
 use crate::{
@@ -54,6 +54,18 @@ where
 
     fn erase(&self) -> ComputeScalarArg<SP> {
         ComputeScalarArg::MergeScalars(self.inner_ref().get_strong_ref())
+    }
+}
+
+impl<SP, T> TComputeScalarArg<SP> for TConstant<SP, T>
+where
+    SP: SessionParameters,
+    T: Erasable,
+{
+    type Type = BTreeMap<SP::Verifier, T>;
+
+    fn erase(&self) -> ComputeScalarArg<SP> {
+        ComputeScalarArg::Constant(self.inner_ref().get_strong_ref())
     }
 }
 
