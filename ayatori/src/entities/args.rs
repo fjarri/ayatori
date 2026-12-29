@@ -157,7 +157,7 @@ impl<SP: SessionParameters> Args<SP> {
     }
 
     /// Returns the value of the argument at position `index` in the argument list
-    /// declared for this computation during [`ComposableProtocol::build`].
+    /// declared for this computation during [`Protocol::build`].
     ///
     /// Fails if `index` is out of range, or the type of the stored value is not `T`.
     pub fn get<T: Erasable>(&self, index: usize) -> Result<&T, RuntimeError> {
@@ -167,7 +167,7 @@ impl<SP: SessionParameters> Args<SP> {
     }
 
     /// Returns the value of the argument at position `index` in the argument list
-    /// declared for this computation during [`ComposableProtocol::build`].
+    /// declared for this computation during [`Protocol::build`].
     ///
     /// Intended to be used only for arguments that are [`Collect`] nodes.
     /// Fails if `index` is out of range, or the stored value was not collected
@@ -188,7 +188,7 @@ impl<SP: SessionParameters> Args<SP> {
     }
 
     /// Returns the value of the argument at position `index` in the argument list
-    /// declared for this computation during [`ComposableProtocol::build`].
+    /// declared for this computation during [`Protocol::build`].
     ///
     /// Intended to be used only for arguments that are [`MergeScalars`] nodes.
     /// Fails if `index` is out of range, or the stored value was not merged

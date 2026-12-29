@@ -35,6 +35,9 @@ use crate::{
     traits::SessionParameters,
 };
 
+#[cfg(doc)]
+use crate::protocol_author_api::Protocol;
+
 pub(crate) fn private_data_leaf<SP: SessionParameters, T: Erasable>() -> TConstant<SP, T> {
     TConstant::new(Node::new(Constant {
         store_in: ConstantTag::new("private-data"),
@@ -357,7 +360,7 @@ pub fn compute_mapping_sender_fallible_with_reveal<SP: SessionParameters, Ret: E
 
 /// Creates send/receive channels for a broadcast message with a given name.
 ///
-/// The names must not repeat within a single [`ComposableProtocol::build`].
+/// The names must not repeat within a single [`Protocol::build`].
 #[must_use]
 pub fn broadcast_message<SP, T>(name: &str) -> (BroadcastMessageOut<SP, T>, BroadcastMessageIn<SP, T>)
 where
@@ -459,7 +462,7 @@ impl<SP: SessionParameters, T: Erasable> BroadcastMessageIn<SP, T> {
 
 /// Creates send/receive channels for a direct message with a given name.
 ///
-/// The names must not repeat within a single [`ComposableProtocol::build`].
+/// The names must not repeat within a single [`Protocol::build`].
 #[must_use]
 pub fn direct_message<SP, T>(name: &str) -> (DirectMessageOut<SP, T>, DirectMessageIn<SP, T>)
 where

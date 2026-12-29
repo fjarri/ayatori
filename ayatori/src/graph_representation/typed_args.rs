@@ -187,7 +187,7 @@ where
     }
 }
 
-/// A list of arguments to a [`ComputeScalar`] node.
+/// A list of arguments to a [`TComputeScalar`] node.
 pub trait TComputeScalarArgs<SP: SessionParameters> {
     // TODO: to be hidden in a sealed trait
     fn erase(self) -> Vec<ComputeScalarArg<SP>>;
@@ -222,7 +222,7 @@ impl_tcompute_scalar_args!(A1, A2);
 impl_tcompute_scalar_args!(A1, A2, A3);
 impl_tcompute_scalar_args!(A1, A2, A3, A4);
 
-/// A list of arguments to a [`ComputeMapping`] node.
+/// A list of arguments to a [`TComputeMapping`] node.
 pub trait TComputeMappingArgs<SP: SessionParameters> {
     // TODO: to be hidden in a sealed trait
     fn erase(self) -> Vec<ComputeMappingArg<SP>>;

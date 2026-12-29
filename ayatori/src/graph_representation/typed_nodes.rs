@@ -38,13 +38,6 @@ where
         &self.inner
     }
 
-    // TODO: temporarily `pub` to convert the protocol's output to the erased node.
-    // Can be made crate-private when we got rid of ComposableProtocol, and the output node is typed.
-    #[must_use]
-    pub fn inner(self) -> Node<ComputeScalar<SP>> {
-        self.inner
-    }
-
     #[must_use]
     pub fn with_dependency(self, dependency: impl Into<Dependency<SP>>) -> Self {
         Self::new(self.inner.with_dependency(dependency))
