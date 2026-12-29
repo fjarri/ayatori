@@ -7,7 +7,7 @@ use super::{
     any_node::AnyNode,
     specific_nodes::{
         Collect, ComputeMapping, ComputeScalar, Constant, DeserializeAndCheck, GeneralizedNode, MergeScalars, Node,
-        NodeId,
+        NodeId, Receive,
     },
     union_nodes::{Dependency, OutputNode},
 };
@@ -91,6 +91,19 @@ where
     }
 }
 
+// TODO: this is different from the way we handle args (conversion trait).
+// We do need an actual dependency type, to handle multiple branches creating a single value;
+// will we ever need this for args? Perhaps?
+impl<SP, T> From<&TComputeScalar<SP, T>> for Dependency<SP>
+where
+    SP: SessionParameters,
+    T: Erasable,
+{
+    fn from(source: &TComputeScalar<SP, T>) -> Self {
+        Self::ComputeScalar(source.inner_ref().get_strong_ref())
+    }
+}
+
 #[derive_where::derive_where(Debug)]
 pub struct TComputeMapping<SP: SessionParameters, T: Erasable> {
     pub(crate) inner: Node<ComputeMapping<SP>>,
@@ -138,6 +151,30 @@ where
     }
 
     pub(crate) fn inner_ref(&self) -> &Node<DeserializeAndCheck<SP>> {
+        &self.inner
+    }
+}
+
+// TODO: this may not be needed when forwarding is in place
+#[derive_where::derive_where(Debug)]
+pub struct TReceive<SP: SessionParameters, T: Erasable> {
+    pub(crate) inner: Node<Receive<SP>>,
+    phantom: PhantomData<fn() -> T>,
+}
+
+impl<SP, T> TReceive<SP, T>
+where
+    SP: SessionParameters,
+    T: Erasable,
+{
+    pub(crate) fn new(inner: Node<Receive<SP>>) -> Self {
+        Self {
+            inner,
+            phantom: PhantomData,
+        }
+    }
+
+    pub(crate) fn inner_ref(&self) -> &Node<Receive<SP>> {
         &self.inner
     }
 }
@@ -196,6 +233,17 @@ where
 
     pub(crate) fn inner_ref(&self) -> &Node<MergeScalars<SP>> {
         &self.inner
+    }
+}
+
+impl<SP, L, R> From<&TMergeScalars<SP, L, R>> for Dependency<SP>
+where
+    SP: SessionParameters,
+    L: Erasable,
+    R: Erasable,
+{
+    fn from(source: &TMergeScalars<SP, L, R>) -> Self {
+        Self::MergeScalars(source.inner_ref().get_strong_ref())
     }
 }
 

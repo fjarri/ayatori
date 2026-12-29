@@ -13,7 +13,7 @@ pub use crate::{
         DirectMessageArg, DirectMessageIn, DirectMessageOut, MergeScalars, Node, ProtocolInputs, Receive, SendAll,
         SendBC, SendDM, SerializeAndSignBC, SerializeAndSignDM, TBroadcastArg, TCollect, TCollectArg, TComputeMapping,
         TComputeMappingArg, TComputeMappingArgs, TComputeScalar, TComputeScalarArg, TComputeScalarArgs, TConstant,
-        TDeserializeAndCheck, TDirectMessageArg, TMergeScalars, broadcast_message, call_protocol, collect,
+        TDeserializeAndCheck, TDirectMessageArg, TMergeScalars, TReceive, broadcast_message, call_protocol, collect,
         collect_into, compute_forked_scalar, compute_forked_scalar_with_rng, compute_mapping,
         compute_mapping_sender_fallible, compute_mapping_sender_fallible_with_reveal,
         compute_mapping_third_party_fallible, compute_mapping_with_rng, compute_scalar,

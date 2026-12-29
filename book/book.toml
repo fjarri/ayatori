@@ -6,3 +6,6 @@ language = "en"
 [preprocessor.rustdoc-links]
 after = ["links"]
 manifest-dir = "../ayatori"
+
+[preprocessor.rustdoc-links.build]
+all-features = true

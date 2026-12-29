@@ -1,12 +1,12 @@
 # Testing a protocol
 
-`ayatori` contains a set of tools for testing protocols, located in the [`dev`](dev) module (activated by the `dev` feature flag).
+`ayatori` contains a set of tools for testing protocols, located in the [`dev`] module (activated by the `dev` feature flag).
 
 
 ## Helper entities
 
 [`SessionParameters`](protocol_author_api::SessionParameters) contains a number of associated types describing the signing scheme, hashing, and wire format.
-[`dev`](dev) module includes types that can be used there, with all the required traits implemented, along with the [`TestSessionParams`](dev::TestSessionParams) type that uses all of them.
+[`dev`] module includes types that can be used there, with all the required traits implemented, along with the [`TestSessionParams`](dev::TestSessionParams) type that uses all of them.
 
 
 ## Session executor

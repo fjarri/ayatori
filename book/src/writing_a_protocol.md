@@ -54,46 +54,43 @@ result = sum(values(all_b)) % x
 ```
 
 
-## `ComposableProtocol` implementation
+## `Protocol` implementation
 
-The core of the protocol definition in `ayatori` is an imlementation of [`ComposableProtocol`](protocol_author_api::ComposableProtocol).
-This trait defines a protocol that may be included as a subgraph in a larger protocol, but not necessarily executed by itself.
+The core of the protocol definition in `ayatori` is an imlementation of [`Protocol`](protocol_author_api::Protocol).
+This trait defines a protocol that may be executed in a session.
 
 ```rust,ignore
-{{#include ../../book-examples/src/distributed_rng.rs:composable}}
+{{#include ../../book-examples/src/distributed_rng.rs:protocol}}
 ```
 
-[`BuildData`](protocol_author_api::ComposableProtocol::BuildData) contains the subset of the public shared data that is necessary to build the protocol graph.
+First we declare the types for the protocol.
+[`PrivateData`](protocol_author_api::Protocol::PrivateData) contains the protocol inputs that are not available to other parties (e.g. secret keys).
+[`SharedData`](protocol_author_api::Protocol::SharedData), on the contrary, is the part of the protocol inputs that are reproducible by any other party in the protocol (or an outside observer).
+[`BuildData`](protocol_author_api::Protocol::BuildData) is the subset of the shared data that is necessary to build the protocol graph.
+[`OutputNode`](protocol_author_api::Protocol::OutputNode) declares the type of the exit node of the protocol (that is, the return type of [`Protocol::build`](protocol_author_api::Protocol::build)).
+
+We also need to provide two helper functions.
+First, a way to get the build data from the shared data
 ```rust,ignore
-{{#include ../../book-examples/src/distributed_rng.rs:composable-build-data}}
+{{#include ../../book-examples/src/distributed_rng.rs:protocol-build-data}}
 ```
 In our case this is just the set of the protocol participants.
 
-[`OutputNode`](protocol_author_api::ComposableProtocol::OutputNode) declares the type of the exit node of the protocol (that is, the return type of [`ComposableProtocol::build`](protocol_author_api::ComposableProtocol::build)).
+Second, a function returning the set of all participants (for the purpose of filtering incoming messages to prevent denial of service attacks).
 ```rust,ignore
-{{#include ../../book-examples/src/distributed_rng.rs:composable-output-node}}
+{{#include ../../book-examples/src/distributed_rng.rs:protocol-participants}}
 ```
-For our protocol it is a scalar computation node.
 
-[`signature()`](protocol_author_api::ComposableProtocol::signature) returns a [`ProtocolSignature`](protocol_author_api::ProtocolSignature) object which is essentially a set of names by which the protocol's inputs will be available during the build.
-These are the names you can use to query [`ArgNodes`](protocol_author_api::ArgNodes) to get the node containing the corresponding input.
+Finally, [`build()`](protocol_author_api::Protocol::build) is the method that builds the protocol graph.
+It takes [`BuildContext`](protocol_author_api::BuildContext), containing the build data and some additional info (like the ID of the party the graph is being built for), and the input nodes (private and shared) in a [`ProtocolInputs`](protocol_author_api::ProtocolInputs) struct.
 ```rust,ignore
-{{#include ../../book-examples/src/distributed_rng.rs:composable-signature}}
+{{#include ../../book-examples/src/distributed_rng.rs:protocol-build}}
 ```
-In this example, we take two inputs: `x` and `y`.
-At this point we do not make the distinction between public and private inputs since a [`ComposableProtocol`](protocol_author_api::ComposableProtocol) can be called from some outer protocol and receive some intermediate nodes as arguments.
-
-And finally, [`build()`](protocol_author_api::ComposableProtocol::build) is the method that builds the protocol graph.
-It takes the input argument nodes (as [`ArgNodes`](protocol_author_api::ArgNodes)), the shared build data, and the party-specific build data ([`PartyBuildData`](protocol_author_api::PartyBuildData)), and returns the exit node.
-```rust,ignore
-{{#include ../../book-examples/src/distributed_rng.rs:composable-build}}
-```
-(The party-specific build data, which for now is just the party ID, is encapsulated in that structure to prevent the user from changing it when calling subprotocols.)
 
 We will now go through the graph building method section by section and match it with the graph notation we provided above.
 You will notice that because of Rust's strictly typed nature, very limited reflection capabilities, and lack of some syntactic sugar, some statements will look a little awkward.
 
-First we will get the protocol inputs --- the build data, and the nodes for `x` and `y`.
+First we will extract the inputs of the protocol, including extracting modulus from the shared data tuple.
 ```rust,ignore
 {{#include ../../book-examples/src/distributed_rng.rs:build-inputs}}
 ```
@@ -110,9 +107,6 @@ translates to
 We pass it a function that will be called when the node is being executed, and the list of arguments (here, just the external `x`).
 The arguments are positional: inside the function, the actual values are fetched from the [`Args`](protocol_author_api::Args) object by their position in the list, so `args.get(0)` returns the value of `x`.
 Note that you need to specify the type of the argument (`u32`), and it will be checked in runtime (unfortunately, a compile-time check is currently unavailable).
-
-The `.into()` calls convert the specific argument nodes into [`ComputeScalarArg`](protocol_author_api::ComputeScalarArg) enums, and the final `.into()` converts the list into a [`ComputeScalarArgs`](protocol_author_api::ComputeScalarArgs) object.
-These conversions statically ensure that the arguments have correct node types (since not every node can be an argument to a scalar computation).
 
 The nonce `r` is created in the same way:
 ```py
@@ -211,35 +205,5 @@ which translates to
 
 An important detail here is the usage of [`Args::get_map`](protocol_author_api::Args::get_map).
 Since the first argument comes from the node `all_b`, which is a result of `collect()`, its value is not just an opaque value as a computation result would be, but a `BTreeMap<Id, T>`, where `T` must be specified by the user when calling `get_map()`.
-
-
-## `ExecutableProtocol` implementation
-
-In order for a protocol to be executable in a session, it must also implement [`ExecutableProtocol`](protocol_author_api::ExecutableProtocol).
-Where [`ComposableProtocol`](protocol_author_api::ComposableProtocol) declares the protocol's inputs and outputs in terms of graph nodes, [`ExecutableProtocol`](protocol_author_api::ExecutableProtocol) connects them to external types.
-
-First, let us declare the private data type and the logic of decomposing it into input nodes:
-```rust,ignore
-{{#include ../../book-examples/src/distributed_rng.rs:executable-private-data}}
-```
-
-Similarly, we declare the public shared data and its decomposition into input nodes:
-```rust,ignore
-{{#include ../../book-examples/src/distributed_rng.rs:executable-shared-data}}
-```
-
-We also need to provide a way to get the build data from the shared data
-```rust,ignore
-{{#include ../../book-examples/src/distributed_rng.rs:executable-build-data}}
-```
-and the set of all participants (for the purpose of filtering incoming messages to prevent denial of service attacks).
-```rust,ignore
-{{#include ../../book-examples/src/distributed_rng.rs:executable-participants}}
-```
-
-Finally, we declare the output type:
-```rust,ignore
-{{#include ../../book-examples/src/distributed_rng.rs:executable-output}}
-```
 
 That is it, the protocol is now ready for execution --- see [the next chapter](running_a_protocol.md) for details.

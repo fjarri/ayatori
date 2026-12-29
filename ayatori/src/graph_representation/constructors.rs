@@ -15,7 +15,7 @@ use super::{
     },
     typed_nodes::{
         SubprotocolArg, SubprotocolOutput, TCollect, TComputeMapping, TComputeScalar, TConstant, TDeserializeAndCheck,
-        TMergeScalars,
+        TMergeScalars, TReceive,
     },
     union_nodes::CollectArg,
 };
@@ -427,7 +427,7 @@ pub struct BroadcastMessageIn<SP: SessionParameters, T> {
 impl<SP: SessionParameters, T: Erasable> BroadcastMessageIn<SP, T> {
     /// Returns the result of [`Self::receive`], along with the node containing the original signed value.
     #[must_use]
-    pub fn receive_split(self) -> (Node<Receive<SP>>, TDeserializeAndCheck<SP, T>) {
+    pub fn receive_split(self) -> (TReceive<SP, T>, TDeserializeAndCheck<SP, T>) {
         let receive_store_in = RemoteSignedTag::new(&self.name);
         let deserialize_store_in = receive_store_in.to_received();
         let message_name = FullName::new(&self.name);
@@ -446,7 +446,7 @@ impl<SP: SessionParameters, T: Erasable> BroadcastMessageIn<SP, T> {
             serde_adapter: self.serde_adapter,
         });
 
-        (receive, TDeserializeAndCheck::new(deserialize))
+        (TReceive::new(receive), TDeserializeAndCheck::new(deserialize))
     }
 
     /// Returns the node for deserialized and checked message stripped of metadata.
@@ -525,7 +525,7 @@ pub struct DirectMessageIn<SP: SessionParameters, T> {
 impl<SP: SessionParameters, T: Erasable> DirectMessageIn<SP, T> {
     /// Returns the result of [`Self::receive`], along with the node containing the original signed value.
     #[must_use]
-    pub fn receive_split(self) -> (Node<Receive<SP>>, TDeserializeAndCheck<SP, T>) {
+    pub fn receive_split(self) -> (TReceive<SP, T>, TDeserializeAndCheck<SP, T>) {
         let receive_store_in = RemoteSignedTag::new(&self.name);
         let deserialize_store_in = receive_store_in.to_received();
         let message_name = FullName::new(&self.name);
@@ -544,7 +544,7 @@ impl<SP: SessionParameters, T: Erasable> DirectMessageIn<SP, T> {
             serde_adapter: self.serde_adapter,
         });
 
-        (receive, TDeserializeAndCheck::new(deserialize))
+        (TReceive::new(receive), TDeserializeAndCheck::new(deserialize))
     }
 
     /// Returns the node for deserialized and checked message stripped of metadata.

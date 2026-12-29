@@ -31,7 +31,7 @@ pub use typed_args::{
     TDirectMessageArg,
 };
 pub use typed_nodes::{
-    ProtocolOutput, TCollect, TComputeMapping, TComputeScalar, TConstant, TDeserializeAndCheck, TMergeScalars,
+    ProtocolOutput, TCollect, TComputeMapping, TComputeScalar, TConstant, TDeserializeAndCheck, TMergeScalars, TReceive,
 };
 pub use union_nodes::{
     BroadcastArg, CollectArg, ComputeMappingArg, ComputeScalarArg, Dependency, DirectMessageArg, OutputNode,

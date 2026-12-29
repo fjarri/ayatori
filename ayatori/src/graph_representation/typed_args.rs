@@ -4,7 +4,7 @@ use alloc::{collections::BTreeMap, vec, vec::Vec};
 
 use super::{
     specific_nodes::GeneralizedNode,
-    typed_nodes::{TCollect, TComputeMapping, TComputeScalar, TConstant, TMergeScalars},
+    typed_nodes::{TCollect, TComputeMapping, TComputeScalar, TConstant, TMergeScalars, TReceive},
     union_nodes::{BroadcastArg, CollectArg, ComputeMappingArg, ComputeScalarArg, DirectMessageArg},
 };
 use crate::{
@@ -285,5 +285,17 @@ where
 
     fn erase(&self) -> CollectArg<SP> {
         CollectArg::DeserializeAndCheck(self.inner_ref().get_strong_ref())
+    }
+}
+
+impl<SP, T> TCollectArg<SP> for TReceive<SP, T>
+where
+    SP: SessionParameters,
+    T: Erasable,
+{
+    type Type = T;
+
+    fn erase(&self) -> CollectArg<SP> {
+        CollectArg::Receive(self.inner_ref().get_strong_ref())
     }
 }
