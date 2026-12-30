@@ -13,6 +13,7 @@ use super::{
     session_id::SessionId,
     value::{Erasable, Value},
 };
+use crate::graph_representation::CallContext;
 use crate::traits::SessionParameters;
 
 /// The result of checking an evidence of malicious behavior of a protocol participant.
@@ -115,6 +116,11 @@ macro_rules! define_typed_function_type {
     }
 }
 
+define_erased_function_type!(
+    TUnattributableScalarFunction<SP>,
+    (values: &[Value], context: &CallContext<SP>) -> Result<Value, UnattributableError>
+);
+
 define_typed_function_type!(
     UnattributableScalarFunction<SP>,
     (args: &Args<SP>) -> UnattributableError
@@ -190,6 +196,7 @@ define_erased_function_type!(
 // The subset of scalar functions that do not need additional associated information besides the arguments.
 #[derive_where::derive_where(Debug, Clone)]
 pub(crate) enum SimpleScalarFunction<SP: SessionParameters> {
+    TUnattributable(TUnattributableScalarFunction<SP>),
     Unattributable(UnattributableScalarFunction<SP>),
     UnattributableOptional(UnattributableOptionalScalarFunction<SP>),
     UnattributableWithRng(UnattributableScalarFunctionWithRng<SP>),
@@ -203,6 +210,7 @@ impl<SP: SessionParameters> SimpleScalarFunction<SP> {
 
 #[derive_where::derive_where(Debug, Clone)]
 pub(crate) enum ScalarFunction<SP: SessionParameters> {
+    TUnattributable(TUnattributableScalarFunction<SP>),
     Unattributable(UnattributableScalarFunction<SP>),
     UnattributableOptional(UnattributableOptionalScalarFunction<SP>),
     UnattributableWithRng(UnattributableScalarFunctionWithRng<SP>),
@@ -212,6 +220,7 @@ pub(crate) enum ScalarFunction<SP: SessionParameters> {
 impl<SP: SessionParameters> From<SimpleScalarFunction<SP>> for ScalarFunction<SP> {
     fn from(source: SimpleScalarFunction<SP>) -> Self {
         match source {
+            SimpleScalarFunction::TUnattributable(function) => Self::TUnattributable(function),
             SimpleScalarFunction::Unattributable(function) => Self::Unattributable(function),
             SimpleScalarFunction::UnattributableOptional(function) => Self::UnattributableOptional(function),
             SimpleScalarFunction::UnattributableWithRng(function) => Self::UnattributableWithRng(function),
@@ -257,6 +266,7 @@ impl<SP: SessionParameters> Display for SimpleScalarFunction<SP> {
         match self {
             Self::UnattributableWithRng(function) => write!(f, "{function}[RNG]"),
             Self::Unattributable(function) => write!(f, "{function}"),
+            Self::TUnattributable(function) => write!(f, "{function}"),
             Self::UnattributableOptional(function) => write!(f, "{function}"),
         }
     }
@@ -267,6 +277,7 @@ impl<SP: SessionParameters> Display for ScalarFunction<SP> {
         match self {
             Self::UnattributableWithRng(function) => write!(f, "{function}[RNG]"),
             Self::Unattributable(function) => write!(f, "{function}"),
+            Self::TUnattributable(function) => write!(f, "{function}"),
             Self::UnattributableOptional(function) => write!(f, "{function}"),
             Self::ThirdPartyAttributable(function) => write!(f, "{function}"),
         }

@@ -1,0 +1,134 @@
+use alloc::{collections::BTreeMap, format, vec, vec::Vec};
+use core::marker::PhantomData;
+
+use super::{
+    specific_nodes::GeneralizedNode,
+    typed_nodes::{TCollect, TComputeScalar},
+    union_nodes::ComputeScalarArg,
+};
+use crate::{
+    entities::{Erasable, RuntimeError, Value},
+    traced_error::TraceableResult,
+    traits::SessionParameters,
+};
+
+#[derive_where::derive_where(Debug, Clone)]
+pub struct CallContext<SP: SessionParameters> {
+    // The slot name of the node being computed.
+    //pub(crate) slot: String,
+    /// The ID of the entry being computed, for mapping functions.
+    pub(crate) entry: Option<SP::Verifier>,
+}
+
+pub trait ScalarFnArg<SP: SessionParameters> {
+    type Extract: ExtractArg<SP>;
+    fn node(&self) -> ComputeScalarArg<SP>;
+}
+
+pub trait ScalarFnArgs<SP: SessionParameters> {
+    type Types: ExtractArgs<SP>;
+    fn nodes(self) -> Vec<ComputeScalarArg<SP>>;
+}
+
+pub trait ExtractArg<SP: SessionParameters>: 'static {
+    /// What the user function receives for this argument.
+    type Ref<'a>;
+
+    #[allow(private_interfaces)]
+    fn extract<'a>(value: &'a Value, context: &CallContext<SP>) -> Result<Self::Ref<'a>, RuntimeError>;
+}
+
+pub trait ExtractArgs<SP: SessionParameters>: 'static {
+    /// What the user function receives.
+    type Refs<'a>;
+
+    #[allow(private_interfaces)]
+    fn extract<'a>(values: &'a [Value], context: &CallContext<SP>) -> Result<Self::Refs<'a>, RuntimeError>;
+}
+
+pub type Refs<'a, SP, A> = <A as ExtractArgs<SP>>::Refs<'a>;
+
+#[derive(Debug)]
+pub struct ExtractRef<T>(PhantomData<fn() -> T>);
+
+impl<SP: SessionParameters, T: Erasable> ExtractArg<SP> for ExtractRef<T> {
+    type Ref<'a> = &'a T;
+
+    #[allow(private_interfaces)]
+    fn extract<'a>(value: &'a Value, _context: &CallContext<SP>) -> Result<Self::Ref<'a>, RuntimeError> {
+        value.downcast_ref::<T>()
+    }
+}
+
+#[derive(Debug)]
+pub struct ExtractMap<T>(PhantomData<fn() -> T>);
+
+impl<SP: SessionParameters, T: Erasable> ExtractArg<SP> for ExtractMap<T> {
+    type Ref<'a> = BTreeMap<&'a SP::Verifier, &'a T>;
+
+    #[allow(private_interfaces)]
+    fn extract<'a>(value: &'a Value, _context: &CallContext<SP>) -> Result<Self::Ref<'a>, RuntimeError> {
+        let value_map = value.downcast_ref::<BTreeMap<SP::Verifier, Value>>()?;
+        // TODO: may be able to return a lighter struct that doesn't `collect()`
+        // but just dynamically downcasts Values on request.
+        value_map
+            .iter()
+            .map(|(id, value)| {
+                value
+                    .downcast_ref::<T>()
+                    .map(|value_ref| (id, value_ref))
+                    .or_with_context(|| format!("Failed to downcast the element `{id:?}` of the mapping argument"))
+            })
+            .collect()
+    }
+}
+
+fn next_arg<'a, SP: SessionParameters, X: ExtractArg<SP>>(
+    iter: &mut core::slice::Iter<'a, Value>,
+    context: &CallContext<SP>,
+) -> Result<X::Ref<'a>, RuntimeError> {
+    X::extract(
+        iter.next().ok_or_else(|| RuntimeError::new("Not enough arguments"))?,
+        context,
+    )
+}
+
+fn ensure_exhausted(mut iter: core::slice::Iter<'_, Value>) -> Result<(), RuntimeError> {
+    match iter.next() {
+        None => Ok(()),
+        Some(_) => Err(RuntimeError::new("Too many arguments")),
+    }
+}
+
+impl<SP: SessionParameters, A: ExtractArg<SP> + 'static> ExtractArgs<SP> for (A,) {
+    type Refs<'a> = (A::Ref<'a>,);
+
+    #[allow(private_interfaces)]
+    fn extract<'a>(values: &'a [Value], context: &CallContext<SP>) -> Result<Self::Refs<'a>, RuntimeError> {
+        let mut iter = values.iter();
+        let result = (next_arg::<SP, A>(&mut iter, context)?,);
+        ensure_exhausted(iter)?;
+        Ok(result)
+    }
+}
+
+impl<SP: SessionParameters, T: Erasable> ScalarFnArg<SP> for TComputeScalar<SP, T> {
+    type Extract = ExtractRef<T>;
+    fn node(&self) -> ComputeScalarArg<SP> {
+        self.inner_ref().get_strong_ref().into()
+    }
+}
+
+impl<SP: SessionParameters, T: Erasable> ScalarFnArg<SP> for TCollect<SP, T> {
+    type Extract = ExtractMap<T>;
+    fn node(&self) -> ComputeScalarArg<SP> {
+        self.inner_ref().get_strong_ref().into()
+    }
+}
+
+impl<SP: SessionParameters, X: ScalarFnArg<SP>> ScalarFnArgs<SP> for (&X,) {
+    type Types = (X::Extract,);
+    fn nodes(self) -> Vec<ComputeScalarArg<SP>> {
+        vec![self.0.node()]
+    }
+}

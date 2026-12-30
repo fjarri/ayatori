@@ -13,6 +13,7 @@ use super::{
         TBroadcastArg, TCollectArg, TComputeMappingArg, TComputeMappingArgs, TComputeScalarArg, TComputeScalarArgs,
         TDirectMessageArg,
     },
+    typed_function_args::{CallContext, ExtractArgs, ScalarFnArgs, Refs},
     typed_nodes::{
         SubprotocolArg, SubprotocolOutput, TCollect, TComputeMapping, TComputeScalar, TConstant, TDeserializeAndCheck,
         TMergeScalars, TReceive,
@@ -26,10 +27,11 @@ use crate::{
         MergedScalarTag, OneOrBoth, PartyGroup, RemoteSignedTag, RuntimeError, SenderAttributableMappingFunction,
         SenderAttributableVerificationFunction, SenderAttributableWithRevealMappingFunction, SenderError,
         SenderErrorWithReveal, SerdeAdapter, SerializeAndSignBCFunction, SerializeAndSignDMFunction, SerializeArgs,
-        SessionId, SignedValue, SimpleMappingFunction, SimpleScalarFunction, ThirdPartyAttributableMappingFunction,
-        ThirdPartyAttributableScalarFunction, ThirdPartyAttributableVerificationFunction, ThirdPartyError,
-        UnattributableError, UnattributableMappingFunction, UnattributableMappingFunctionWithRng,
-        UnattributableOptionalScalarFunction, UnattributableScalarFunction, UnattributableScalarFunctionWithRng, Value,
+        SessionId, SignedValue, SimpleMappingFunction, SimpleScalarFunction, TUnattributableScalarFunction,
+        ThirdPartyAttributableMappingFunction, ThirdPartyAttributableScalarFunction,
+        ThirdPartyAttributableVerificationFunction, ThirdPartyError, UnattributableError,
+        UnattributableMappingFunction, UnattributableMappingFunctionWithRng, UnattributableOptionalScalarFunction,
+        UnattributableScalarFunction, UnattributableScalarFunctionWithRng, Value,
     },
     traced_error::TraceableResult,
     traits::SessionParameters,
@@ -127,6 +129,28 @@ pub fn compute_scalar<SP: SessionParameters, Ret: Erasable>(
             function: SimpleScalarFunction::Unattributable(UnattributableScalarFunction::new_erased(function)),
         },
         args: args.erase(),
+        dependencies: Vec::new(),
+    });
+    TComputeScalar::new(node)
+}
+
+pub fn compute_scalar_typed<SP, A, R, F>(name: &str, args: A, function: F) -> TComputeScalar<SP, R>
+where
+    SP: SessionParameters,
+    A: ScalarFnArgs<SP>,
+    R: Erasable,
+    F: 'static + Send + Sync + for<'a> Fn(Refs<'a, SP, A::Types>) -> Result<R, UnattributableError>,
+{
+    let function = SimpleScalarFunction::TUnattributable(TUnattributableScalarFunction::new(
+        move |values: &[Value], context: &CallContext<SP>| {
+            function(<A::Types as ExtractArgs<SP>>::extract(values, context)?).map(Value::new)
+        },
+    ));
+
+    let node = Node::new(ComputeScalar {
+        store_in: ComputedScalarTag::new(name),
+        kind: ComputeScalarKind::Simple { function },
+        args: args.nodes(),
         dependencies: Vec::new(),
     });
     TComputeScalar::new(node)

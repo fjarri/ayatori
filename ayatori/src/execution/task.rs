@@ -15,8 +15,8 @@ use crate::{
         ReceivedTag, RemoteSignedTag, RuntimeError, ScalarFunction, ScalarTag, SenderAttributableMappingFunction,
         SenderAttributableWithRevealMappingFunction, SenderError, SenderErrorWithReveal, SentBCTag, SentDMTag,
         SerializeAndSignBCFunction, SerializeAndSignDMFunction, SerializeArgs, SessionId, SignedValue, SpuriousError,
-        ThirdPartyAttributableMappingFunction, ThirdPartyAttributableScalarFunction, ThirdPartyError,
-        UnattributableError, UnattributableMappingFunction, UnattributableMappingFunctionWithRng,
+        TUnattributableScalarFunction, ThirdPartyAttributableMappingFunction, ThirdPartyAttributableScalarFunction,
+        ThirdPartyError, UnattributableError, UnattributableMappingFunction, UnattributableMappingFunctionWithRng,
         UnattributableOptionalScalarFunction, UnattributableScalarFunction, UnattributableScalarFunctionWithRng, Value,
         VerificationError,
     },
@@ -25,12 +25,55 @@ use crate::{
         ComputeSerializeAndSignElementAction, ComputeSerializeAndSignScalarAction, MergeScalarsAction, OnError,
         SendBCAction, SendDMAction,
     },
+    graph_representation::CallContext,
     traced_error::TraceableResult,
     traits::SessionParameters,
 };
 
 #[cfg(doc)]
 use crate::protocol_user_api::Session;
+
+#[derive_where::derive_where(Debug)]
+pub(crate) struct TScalarUnattributableTask<SP: SessionParameters> {
+    store_in: ComputedScalarTag,
+    function: TUnattributableScalarFunction<SP>,
+    args: Vec<Value>,
+    context: CallContext<SP>,
+}
+
+impl<SP: SessionParameters> TScalarUnattributableTask<SP> {
+    pub fn new(
+        store_in: ComputedScalarTag,
+        function: TUnattributableScalarFunction<SP>,
+        args: Vec<Value>,
+        context: CallContext<SP>,
+    ) -> Self {
+        Self {
+            store_in,
+            function,
+            args,
+            context,
+        }
+    }
+
+    pub fn execute(self) -> SessionUpdate<SP> {
+        let store_in = ScalarTag::Computed(self.store_in);
+        match self.function.call(&self.args, &self.context) {
+            Ok(result) => SessionUpdate(SessionUpdateEnum::ComputedScalar { store_in, result }),
+            Err(UnattributableError::Runtime(error)) => SessionUpdate(SessionUpdateEnum::RuntimeError(error)),
+            Err(UnattributableError::Spurious(error)) => SessionUpdate(SessionUpdateEnum::SpuriousError {
+                store_in: AnyTag::Scalar(store_in),
+                error,
+            }),
+        }
+    }
+}
+
+impl<SP: SessionParameters> From<TScalarUnattributableTask<SP>> for Task<SP> {
+    fn from(source: TScalarUnattributableTask<SP>) -> Self {
+        Self::Deterministic(DeterministicTask(DeterministicTaskEnum::TScalarUnattributable(source)))
+    }
+}
 
 #[derive_where::derive_where(Debug)]
 pub(crate) struct ScalarUnattributableTask<SP: SessionParameters> {
@@ -846,6 +889,7 @@ impl<SP: SessionParameters> From<CollectTask> for Task<SP> {
 
 #[derive_where::derive_where(Debug)]
 enum DeterministicTaskEnum<SP: SessionParameters> {
+    TScalarUnattributable(TScalarUnattributableTask<SP>),
     ScalarUnattributable(ScalarUnattributableTask<SP>),
     ScalarUnattributableOptional(ScalarUnattributableOptionalTask<SP>),
     ScalarThirdPartyAttributable(ScalarThirdPartyAttributableTask<SP>),
@@ -867,6 +911,7 @@ impl<SP: SessionParameters> DeterministicTask<SP> {
     /// Executes the task and returns a result to be passed back to the session.
     pub fn execute(self) -> SessionUpdate<SP> {
         match self.0 {
+            DeterministicTaskEnum::TScalarUnattributable(task) => task.execute(),
             DeterministicTaskEnum::ScalarUnattributable(task) => task.execute(),
             DeterministicTaskEnum::ScalarUnattributableOptional(task) => task.execute(),
             DeterministicTaskEnum::ScalarThirdPartyAttributable(task) => task.execute(),
@@ -927,9 +972,13 @@ impl<SP: SessionParameters> Task<SP> {
         let arg_values = storage
             .get_scalar_args(action.args)
             .or_with_context(|| format!("Failed to get the arguments for `{}` from storage", action.store_in))?;
-        let args = Args::new(session_id, session_verifier, arg_values);
+        let args = Args::new(session_id, session_verifier, arg_values.clone());
+        let context = CallContext { entry: None };
 
         Ok(match action.function {
+            ScalarFunction::TUnattributable(function) => {
+                TScalarUnattributableTask::new(action.store_in, function, arg_values, context).into()
+            }
             ScalarFunction::Unattributable(function) => {
                 ScalarUnattributableTask::new(action.store_in, function, args).into()
             }

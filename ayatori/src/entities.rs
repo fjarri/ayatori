@@ -12,10 +12,10 @@ pub(crate) use errors::StoredThirdPartyError;
 pub(crate) use function::{
     DeserializeFunction, MappingFunction, ScalarFunction, SenderAttributableMappingFunction,
     SenderAttributableVerificationFunction, SenderAttributableWithRevealMappingFunction, SerializeAndSignBCFunction,
-    SerializeAndSignDMFunction, SimpleMappingFunction, SimpleScalarFunction, ThirdPartyAttributableMappingFunction,
-    ThirdPartyAttributableScalarFunction, ThirdPartyAttributableVerificationFunction, UnattributableMappingFunction,
-    UnattributableMappingFunctionWithRng, UnattributableOptionalScalarFunction, UnattributableScalarFunction,
-    UnattributableScalarFunctionWithRng,
+    SerializeAndSignDMFunction, SimpleMappingFunction, SimpleScalarFunction, TUnattributableScalarFunction,
+    ThirdPartyAttributableMappingFunction, ThirdPartyAttributableScalarFunction,
+    ThirdPartyAttributableVerificationFunction, UnattributableMappingFunction, UnattributableMappingFunctionWithRng,
+    UnattributableOptionalScalarFunction, UnattributableScalarFunction, UnattributableScalarFunctionWithRng,
 };
 pub(crate) use specific_tags::{
     CollectedTag, ComputedMappingTag, ComputedScalarTag, ConstantTag, LocalSignedBCTag, LocalSignedDMTag,
