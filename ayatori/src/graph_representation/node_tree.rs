@@ -119,6 +119,7 @@ impl<SP: SessionParameters> AnyNode<SP> {
                 Self::Constant(_node) => {
                     // TODO: check if it's private data in which case repro is not available
                 }
+                Self::SessionRng(_node) => return Reproducibility::NotAvailable,
             }
         }
 

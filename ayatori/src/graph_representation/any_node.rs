@@ -4,7 +4,7 @@ use core::fmt::{self, Display};
 use super::{
     specific_nodes::{
         Collect, ComputeMapping, ComputeScalar, Constant, DeserializeAndCheck, GeneralizedNode, MergeScalars, Node,
-        NodeId, Receive, SendAll, SendBC, SendDM, SerializeAndSignBC, SerializeAndSignDM, SpecificNode,
+        NodeId, Receive, SendAll, SendBC, SendDM, SerializeAndSignBC, SerializeAndSignDM, SessionRng, SpecificNode,
     },
     union_nodes::Dependency,
 };
@@ -138,6 +138,8 @@ define_any_node! {
     Constant,
     /// One or both scalar node results merged into one.
     MergeScalars,
+    /// Session RNG.
+    SessionRng,
 }
 
 impl<SP: SessionParameters> AnyNode<SP> {

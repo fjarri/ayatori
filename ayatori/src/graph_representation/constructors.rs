@@ -7,13 +7,13 @@ use super::{
     specific_nodes::{
         Collect, ComputeMapping, ComputeMappingKind, ComputeScalar, ComputeScalarKind, Constant, DeserializeAndCheck,
         GeneralizedNode, MergeScalars, Node, NodeId, Receive, SendAll, SendBC, SendDM, SerializeAndSignBC,
-        SerializeAndSignDM,
+        SerializeAndSignDM, SessionRng,
     },
     typed_args::{
         TBroadcastArg, TCollectArg, TComputeMappingArg, TComputeMappingArgs, TComputeScalarArg, TComputeScalarArgs,
         TDirectMessageArg,
     },
-    typed_function_args::{CallContext, ExtractArgs, ScalarFnArgs, Refs},
+    typed_function_args::{CallContext, ExtractArgs, Refs, ScalarFnArgs},
     typed_nodes::{
         SubprotocolArg, SubprotocolOutput, TCollect, TComputeMapping, TComputeScalar, TConstant, TDeserializeAndCheck,
         TMergeScalars, TReceive,
@@ -52,6 +52,10 @@ pub(crate) fn shared_data_leaf<SP: SessionParameters, T: Erasable>() -> TConstan
         store_in: ConstantTag::new("shared-data"),
         phantom: PhantomData,
     }))
+}
+
+pub(crate) fn session_rng_leaf<SP: SessionParameters>() -> Node<SessionRng<SP>> {
+    Node::new(SessionRng::new())
 }
 
 /// Creates a scalar node that returns `value` every time it is called.
@@ -134,6 +138,7 @@ pub fn compute_scalar<SP: SessionParameters, Ret: Erasable>(
     TComputeScalar::new(node)
 }
 
+/// Calls `function` and saves the result to the scalar slot `name`.
 pub fn compute_scalar_typed<SP, A, R, F>(name: &str, args: A, function: F) -> TComputeScalar<SP, R>
 where
     SP: SessionParameters,

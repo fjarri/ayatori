@@ -70,6 +70,7 @@ mod tests {
             .into_iter()
             .map(|signer| {
                 Session::<TestSessionParams<BinaryFormat, ChaCha8Rng>, TestProtocol>::new(
+                    &mut rng,
                     session_id.clone(),
                     signer,
                     &(),

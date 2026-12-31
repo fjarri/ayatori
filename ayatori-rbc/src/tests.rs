@@ -104,7 +104,7 @@ fn happy_path() {
                     max_faulty_parties: 1,
                 }
             };
-            S::new(session_id.clone(), signer, &(), &shared_data).unwrap()
+            S::new(&mut rng, session_id.clone(), signer, &(), &shared_data).unwrap()
         })
         .collect::<Vec<_>>();
     let results = run_sessions_sync(&mut rng, sessions).unwrap();
@@ -142,7 +142,7 @@ fn happy_path_distinct_sender() {
                     max_faulty_parties: 1,
                 }
             };
-            S::new(session_id.clone(), signer, &(), &shared_data).unwrap()
+            S::new(&mut rng, session_id.clone(), signer, &(), &shared_data).unwrap()
         })
         .collect::<Vec<_>>();
     let results = run_sessions_sync(&mut rng, sessions).unwrap();
@@ -181,7 +181,7 @@ fn happy_path_n_of_n() {
                     max_faulty_parties: 0,
                 }
             };
-            S::new(session_id.clone(), signer, &(), &shared_data).unwrap()
+            S::new(&mut rng, session_id.clone(), signer, &(), &shared_data).unwrap()
         })
         .collect::<Vec<_>>();
     let results = run_sessions_sync(&mut rng, sessions).unwrap();
@@ -218,7 +218,7 @@ fn unresponsive_party() {
                     max_faulty_parties: 1,
                 }
             };
-            S::new(session_id.clone(), signer, &(), &shared_data).unwrap()
+            S::new(&mut rng, session_id.clone(), signer, &(), &shared_data).unwrap()
         })
         .collect::<Vec<_>>();
 
@@ -275,14 +275,15 @@ fn sender_fault() {
                 };
                 let replacement =
                     Replacement::<SP>::compute_scalar(&["scheme_and_shards"], malicious_make_shards).unwrap();
-                S::new_with_replacements(session_id.clone(), signer, &(), &shared_data, &[&replacement]).unwrap()
+                S::new_with_replacements(&mut rng, session_id.clone(), signer, &(), &shared_data, &[&replacement])
+                    .unwrap()
             } else {
                 let shared_data = SharedData {
                     receivers: receivers.clone(),
                     sender: Some(ids[0]),
                     max_faulty_parties: 1,
                 };
-                S::new(session_id.clone(), signer, &(), &shared_data).unwrap()
+                S::new(&mut rng, session_id.clone(), signer, &(), &shared_data).unwrap()
             }
         })
         .collect::<Vec<_>>();

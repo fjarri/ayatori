@@ -2,7 +2,7 @@ use super::{
     any_node::AnyNode,
     specific_nodes::{
         Collect, ComputeMapping, ComputeScalar, Constant, DeserializeAndCheck, GeneralizedNode, MergeScalars, Node,
-        NodeId, Receive, SendAll, SendBC, SerializeAndSignBC, SerializeAndSignDM,
+        NodeId, Receive, SendAll, SendBC, SerializeAndSignBC, SerializeAndSignDM, SessionRng,
     },
 };
 use crate::{
@@ -116,6 +116,8 @@ define_node_union!(
         ///
         /// In the function, needs to be accessed via [`Args::get_map`].
         Collect,
+        /// The session RNG.
+        SessionRng,
     }
 );
 

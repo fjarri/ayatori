@@ -1,5 +1,6 @@
 use super::{
-    constructors::{private_data_leaf, shared_data_leaf},
+    constructors::{private_data_leaf, session_rng_leaf, shared_data_leaf},
+    specific_nodes::{Node, SessionRng},
     typed_nodes::TConstant,
 };
 use crate::traits::{Protocol, SessionParameters};
@@ -36,7 +37,7 @@ impl<SP: SessionParameters, P: Protocol<SP>> BuildContext<SP, P> {
 /// The inputs of a protocol.
 #[derive_where::derive_where(Debug)]
 pub struct ProtocolInputs<SP: SessionParameters, P: Protocol<SP> + ?Sized> {
-    //rng: Node<Opq, Rng<SP>>,
+    rng: Node<SessionRng<SP>>,
     private_data: TConstant<SP, P::PrivateData>,
     shared_data: TConstant<SP, P::SharedData>,
 }
@@ -44,7 +45,7 @@ pub struct ProtocolInputs<SP: SessionParameters, P: Protocol<SP> + ?Sized> {
 impl<SP: SessionParameters, P: Protocol<SP>> ProtocolInputs<SP, P> {
     pub(crate) fn new() -> Self {
         Self {
-            //rng: secret_rng(),
+            rng: session_rng_leaf(),
             private_data: private_data_leaf(),
             shared_data: shared_data_leaf(),
         }
@@ -62,9 +63,9 @@ impl<SP: SessionParameters, P: Protocol<SP>> ProtocolInputs<SP, P> {
         &self.shared_data
     }
 
-    /*
-    pub fn rng(&self) -> &Node<Opq, Rng<SP>> {
+    /// Returns the node containing the session RNG.
+    #[must_use]
+    pub fn rng(&self) -> &Node<SessionRng<SP>> {
         &self.rng
     }
-    */
 }

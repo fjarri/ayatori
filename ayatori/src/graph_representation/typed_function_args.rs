@@ -1,8 +1,10 @@
 use alloc::{collections::BTreeMap, format, vec, vec::Vec};
 use core::marker::PhantomData;
 
+use signature::rand_core::SeedableRng;
+
 use super::{
-    specific_nodes::GeneralizedNode,
+    specific_nodes::{GeneralizedNode, Node, SessionRng},
     typed_nodes::{TCollect, TComputeScalar},
     union_nodes::ComputeScalarArg,
 };
@@ -17,6 +19,7 @@ pub struct CallContext<SP: SessionParameters> {
     // The slot name of the node being computed.
     //pub(crate) slot: String,
     /// The ID of the entry being computed, for mapping functions.
+    #[expect(unused)]
     pub(crate) entry: Option<SP::Verifier>,
 }
 
@@ -34,7 +37,7 @@ pub trait ExtractArg<SP: SessionParameters>: 'static {
     /// What the user function receives for this argument.
     type Ref<'a>;
 
-    #[allow(private_interfaces)]
+    #[expect(private_interfaces)]
     fn extract<'a>(value: &'a Value, context: &CallContext<SP>) -> Result<Self::Ref<'a>, RuntimeError>;
 }
 
@@ -42,7 +45,7 @@ pub trait ExtractArgs<SP: SessionParameters>: 'static {
     /// What the user function receives.
     type Refs<'a>;
 
-    #[allow(private_interfaces)]
+    #[expect(private_interfaces)]
     fn extract<'a>(values: &'a [Value], context: &CallContext<SP>) -> Result<Self::Refs<'a>, RuntimeError>;
 }
 
@@ -54,7 +57,7 @@ pub struct ExtractRef<T>(PhantomData<fn() -> T>);
 impl<SP: SessionParameters, T: Erasable> ExtractArg<SP> for ExtractRef<T> {
     type Ref<'a> = &'a T;
 
-    #[allow(private_interfaces)]
+    #[expect(private_interfaces)]
     fn extract<'a>(value: &'a Value, _context: &CallContext<SP>) -> Result<Self::Ref<'a>, RuntimeError> {
         value.downcast_ref::<T>()
     }
@@ -66,7 +69,7 @@ pub struct ExtractMap<T>(PhantomData<fn() -> T>);
 impl<SP: SessionParameters, T: Erasable> ExtractArg<SP> for ExtractMap<T> {
     type Ref<'a> = BTreeMap<&'a SP::Verifier, &'a T>;
 
-    #[allow(private_interfaces)]
+    #[expect(private_interfaces)]
     fn extract<'a>(value: &'a Value, _context: &CallContext<SP>) -> Result<Self::Ref<'a>, RuntimeError> {
         let value_map = value.downcast_ref::<BTreeMap<SP::Verifier, Value>>()?;
         // TODO: may be able to return a lighter struct that doesn't `collect()`
@@ -80,6 +83,23 @@ impl<SP: SessionParameters, T: Erasable> ExtractArg<SP> for ExtractMap<T> {
                     .or_with_context(|| format!("Failed to downcast the element `{id:?}` of the mapping argument"))
             })
             .collect()
+    }
+}
+
+#[derive(Debug)]
+pub struct ExtractRng<SP>(PhantomData<fn() -> SP>);
+
+impl<SP: SessionParameters> ExtractArg<SP> for ExtractRng<SP> {
+    type Ref<'a> = SP::Rng;
+
+    #[expect(private_interfaces)]
+    fn extract<'a>(value: &'a Value, _context: &CallContext<SP>) -> Result<Self::Ref<'a>, RuntimeError> {
+        // TODO: since we are only using this to derive an RNG, it doesn't actually have to be an RNG itself.
+        // Maybe a Seed? Or just a boxed bytestring?
+        let mut rng: SP::Rng = value.downcast_ref::<SP::Rng>()?.clone();
+        // TODO: use `context` here
+        rng.try_fork()
+            .map_err(|_err| RuntimeError::new("Failed to fork an RNG"))
     }
 }
 
@@ -103,7 +123,7 @@ fn ensure_exhausted(mut iter: core::slice::Iter<'_, Value>) -> Result<(), Runtim
 impl<SP: SessionParameters, A: ExtractArg<SP> + 'static> ExtractArgs<SP> for (A,) {
     type Refs<'a> = (A::Ref<'a>,);
 
-    #[allow(private_interfaces)]
+    #[expect(private_interfaces)]
     fn extract<'a>(values: &'a [Value], context: &CallContext<SP>) -> Result<Self::Refs<'a>, RuntimeError> {
         let mut iter = values.iter();
         let result = (next_arg::<SP, A>(&mut iter, context)?,);
@@ -123,6 +143,13 @@ impl<SP: SessionParameters, T: Erasable> ScalarFnArg<SP> for TCollect<SP, T> {
     type Extract = ExtractMap<T>;
     fn node(&self) -> ComputeScalarArg<SP> {
         self.inner_ref().get_strong_ref().into()
+    }
+}
+
+impl<SP: SessionParameters> ScalarFnArg<SP> for Node<SessionRng<SP>> {
+    type Extract = ExtractRng<SP>;
+    fn node(&self) -> ComputeScalarArg<SP> {
+        self.get_strong_ref().into()
     }
 }
 

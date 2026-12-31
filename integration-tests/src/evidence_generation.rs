@@ -92,7 +92,7 @@ mod tests {
 
         let sessions = signers
             .into_iter()
-            .map(|signer| S::new(session_id.clone(), signer, &(), &party_group).unwrap())
+            .map(|signer| S::new(&mut rng, session_id.clone(), signer, &(), &party_group).unwrap())
             .collect::<Vec<_>>();
         let results = run_sessions_sync(&mut rng, sessions).unwrap();
 
@@ -118,9 +118,10 @@ mod tests {
                     let replacement =
                         Replacement::<SP>::compute_scalar(&["my_x"], |_orig_value: &u64, _args: &Args<SP>| Ok(2))
                             .unwrap();
-                    S::new_with_replacements(session_id.clone(), signer, &(), &party_group, &[&replacement]).unwrap()
+                    S::new_with_replacements(&mut rng, session_id.clone(), signer, &(), &party_group, &[&replacement])
+                        .unwrap()
                 } else {
-                    S::new(session_id.clone(), signer, &(), &party_group).unwrap()
+                    S::new(&mut rng, session_id.clone(), signer, &(), &party_group).unwrap()
                 }
             })
             .collect::<Vec<_>>();

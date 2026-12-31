@@ -3,7 +3,7 @@
 use alloc::{collections::BTreeMap, vec, vec::Vec};
 
 use super::{
-    specific_nodes::GeneralizedNode,
+    specific_nodes::{GeneralizedNode, Node, SessionRng},
     typed_nodes::{TCollect, TComputeMapping, TComputeScalar, TConstant, TMergeScalars, TReceive},
     union_nodes::{BroadcastArg, CollectArg, ComputeMappingArg, ComputeScalarArg, DirectMessageArg},
 };
@@ -29,6 +29,17 @@ where
 
     fn erase(&self) -> ComputeScalarArg<SP> {
         ComputeScalarArg::ComputeScalar(self.inner_ref().get_strong_ref())
+    }
+}
+
+impl<SP> TComputeScalarArg<SP> for Node<SessionRng<SP>>
+where
+    SP: SessionParameters,
+{
+    type Type = SP::Rng;
+
+    fn erase(&self) -> ComputeScalarArg<SP> {
+        ComputeScalarArg::SessionRng(self.get_strong_ref())
     }
 }
 

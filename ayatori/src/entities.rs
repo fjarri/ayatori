@@ -19,7 +19,7 @@ pub(crate) use function::{
 };
 pub(crate) use specific_tags::{
     CollectedTag, ComputedMappingTag, ComputedScalarTag, ConstantTag, LocalSignedBCTag, LocalSignedDMTag,
-    MergedScalarTag, ReceivedTag, RemoteSignedTag, SentAllTag, SentBCTag, SentDMTag,
+    MergedScalarTag, ReceivedTag, RemoteSignedTag, RngTag, SentAllTag, SentBCTag, SentDMTag,
 };
 pub(crate) use union_tags::{AnyTag, AnyTagRef, MappingTag, MappingTagRef, ScalarTag, ScalarTagRef};
 pub(crate) use value::Value;

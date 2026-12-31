@@ -4,7 +4,7 @@ use super::{
     errors::UnionCastError,
     specific_tags::{
         CollectedTag, ComputedMappingTag, ComputedScalarTag, ConstantTag, LocalSignedBCTag, LocalSignedDMTag,
-        MergedScalarTag, ReceivedTag, RemoteSignedTag, SentAllTag, SentBCTag, SentDMTag,
+        MergedScalarTag, ReceivedTag, RemoteSignedTag, RngTag, SentAllTag, SentBCTag, SentDMTag,
     },
 };
 
@@ -74,6 +74,7 @@ define_tag_union!(
         Sent(SentBCTag),
         Merged(MergedScalarTag),
         Constant(ConstantTag),
+        Rng(RngTag),
         Collected(CollectedTag),
         SentAll(SentAllTag),
     }

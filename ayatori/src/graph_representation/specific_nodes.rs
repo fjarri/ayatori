@@ -21,7 +21,7 @@ use crate::{
     entities::{
         CollectedTag, ComputedMappingTag, ComputedScalarTag, ConstantTag, DeserializeFunction, FullName,
         LocalSignedBCTag, LocalSignedDMTag, MappingFunction, MergedScalarTag, PartyGroup, ReceivedTag, RemoteSignedTag,
-        RuntimeError, ScalarFunction, SenderAttributableVerificationFunction,
+        RngTag, RuntimeError, ScalarFunction, SenderAttributableVerificationFunction,
         SenderAttributableWithRevealMappingFunction, SentAllTag, SentBCTag, SentDMTag, SerdeAdapter,
         SerializeAndSignBCFunction, SerializeAndSignDMFunction, SimpleMappingFunction, SimpleScalarFunction,
         ThirdPartyAttributableMappingFunction, ThirdPartyAttributableScalarFunction,
@@ -878,6 +878,54 @@ impl<SP: SessionParameters> SpecificNode<SP> for Constant<SP> {
     }
 }
 
+#[derive_where::derive_where(Debug)]
+pub struct SessionRng<SP> {
+    pub(crate) store_in: RngTag,
+    pub(crate) phantom: PhantomData<fn() -> SP>,
+}
+
+impl<SP: SessionParameters> SessionRng<SP> {
+    pub(crate) fn new() -> Self {
+        Self {
+            store_in: RngTag,
+            phantom: PhantomData,
+        }
+    }
+}
+
+impl<SP: SessionParameters> ShallowClone for SessionRng<SP> {
+    fn shallow_clone(&self) -> Self {
+        Self {
+            store_in: self.store_in.clone(),
+            phantom: PhantomData,
+        }
+    }
+}
+
+impl<SP: SessionParameters> SpecificNode<SP> for SessionRng<SP> {
+    fn dependencies(&self) -> &[Dependency<SP>] {
+        &[]
+    }
+
+    fn without_dependencies(self) -> Self {
+        self
+    }
+
+    fn all_args(&self) -> impl Iterator<Item = AnyNode<SP>> {
+        core::iter::empty()
+    }
+
+    fn with_added_prefix(self, _prefix: &str) -> Self {
+        // All constants come from the outside and are not created by the user,
+        // so their names are never prefixed.
+        self
+    }
+
+    fn with_replacements(self, _replacements: &BTreeMap<usize, AnyNode<SP>>) -> Result<Self, RuntimeError> {
+        Ok(self)
+    }
+}
+
 /// A node that is reached when one or both of its inputs are available,
 /// and merges them into a single value.
 #[derive_where::derive_where(Debug)]
@@ -1099,6 +1147,12 @@ impl<SP: SessionParameters> Display for Receive<SP> {
 impl<SP: SessionParameters> Display for Constant<SP> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> Result<(), fmt::Error> {
         write!(f, "{} = <constant {}>", self.store_in, self.store_in)
+    }
+}
+
+impl<SP: SessionParameters> Display for SessionRng<SP> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> Result<(), fmt::Error> {
+        write!(f, "{} = <RNG>", self.store_in)
     }
 }
 

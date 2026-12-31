@@ -35,7 +35,7 @@ mod tests {
 
         let sessions = signers
             .into_iter()
-            .map(|signer| Session::<SP, P>::new(session_id.clone(), signer, &(), &shared_data).unwrap())
+            .map(|signer| Session::<SP, P>::new(&mut rng, session_id.clone(), signer, &(), &shared_data).unwrap())
             .collect::<Vec<_>>();
 
         let results = run_sessions_async::<SP, P, _, C>(&mut rng, sessions, f).await.unwrap();

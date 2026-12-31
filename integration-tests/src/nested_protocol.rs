@@ -7,7 +7,7 @@ use ayatori::protocol_author_api::*;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Protocol2Message(u64);
 
-fn make_protocol2_value<SP: SessionParameters>(p2: (&u64,)) -> Result<Protocol2Message, UnattributableError> {
+fn make_protocol2_value(p2: (&u64,)) -> Result<Protocol2Message, UnattributableError> {
     Ok(Protocol2Message(*p2.0))
 }
 
@@ -27,7 +27,7 @@ fn nested_protocol<SP: SessionParameters>(
     let (p2,) = input;
 
     // TODO: is it possible to elide `<SP>` here?
-    let my_x = compute_scalar_typed("my_x", (p2,), make_protocol2_value::<SP>);
+    let my_x = compute_scalar_typed("my_x", (p2,), make_protocol2_value);
     let x_broadcasted = message_x_out.send(&my_x, all_parties.ids());
     let x = message_x_in.receive();
     let all_x = collect(&x, all_parties);
@@ -120,6 +120,7 @@ mod tests {
             .into_iter()
             .map(|signer| {
                 Session::<TestSessionParams<BinaryFormat, ChaCha8Rng>, Protocol1>::new(
+                    &mut rng,
                     session_id.clone(),
                     signer,
                     &(),

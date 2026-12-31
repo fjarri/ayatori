@@ -124,6 +124,7 @@ mod tests {
             .into_iter()
             .map(|signer| {
                 Session::<SP, P>::new(
+                    &mut rng,
                     session_id.clone(),
                     signer,
                     &private_data,

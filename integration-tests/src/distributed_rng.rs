@@ -5,12 +5,12 @@ use ayatori::{protocol_author_api::*, signature::rand_core::TryRng};
 #[derive(Debug)]
 pub struct TestProtocol;
 
-fn sample_value<SP: SessionParameters>(rng: &mut SP::Rng, _args: &Args<SP>) -> Result<u64, UnattributableError> {
-    Ok(u64::from(rng.try_next_u32().unwrap()))
+fn sample_value<SP: SessionParameters>(mut rng: (SP::Rng,)) -> Result<u64, UnattributableError> {
+    Ok(u64::from(rng.0.try_next_u32().unwrap()))
 }
 
-fn sample_nonce<SP: SessionParameters>(rng: &mut SP::Rng, _args: &Args<SP>) -> Result<u64, UnattributableError> {
-    Ok(u64::from(rng.try_next_u32().unwrap()))
+fn sample_nonce<SP: SessionParameters>(mut rng: (SP::Rng,)) -> Result<u64, UnattributableError> {
+    Ok(u64::from(rng.0.try_next_u32().unwrap()))
 }
 
 fn commit_to_value<SP: SessionParameters>(args: &Args<SP>) -> Result<u64, UnattributableError> {
@@ -54,15 +54,15 @@ impl<SP: SessionParameters> Protocol<SP> for TestProtocol {
 
     fn build(
         context: &BuildContext<SP, Self>,
-        _inputs: ProtocolInputs<SP, Self>,
+        inputs: ProtocolInputs<SP, Self>,
     ) -> Result<Self::OutputNode, RuntimeError> {
         let (message_b_out, message_b_in) = broadcast_message::<_, u64>("b");
         let (message_r_out, message_r_in) = broadcast_message::<_, u64>("r");
         let (message_c_out, message_c_in) = broadcast_message::<_, u64>("c");
 
         let all_parties = context.build_data();
-        let my_b = compute_scalar_with_rng("my_b", sample_value, ());
-        let my_r = compute_scalar_with_rng("my_r", sample_nonce, ());
+        let my_b = compute_scalar_typed("my_b", (inputs.rng(),), sample_value::<SP>);
+        let my_r = compute_scalar_typed("my_r", (inputs.rng(),), sample_nonce::<SP>);
         let my_c = compute_scalar("my_c", commit_to_value, (&my_b, &my_r));
         let c_broadcasted = message_c_out.send(&my_c, context.build_data().ids());
         let c = message_c_in.receive();
@@ -115,6 +115,7 @@ mod tests {
             .into_iter()
             .map(|signer| {
                 Session::<TestSessionParams<BinaryFormat, ChaCha8Rng>, TestProtocol>::new(
+                    &mut rng,
                     session_id.clone(),
                     signer,
                     &(),

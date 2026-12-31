@@ -73,6 +73,7 @@ where
 {
     fn new_inner(
         id: SessionId<SP>,
+        rng: Option<SP::Rng>,
         signer: Option<SP::Signer>,
         verifier: &SP::Verifier,
         output_node: &OutputNode<SP>,
@@ -104,7 +105,7 @@ where
         };
 
         session
-            .fill_inputs(private_data, shared_data)
+            .fill_inputs(private_data, shared_data, rng)
             .or_with_context(|| "Failed to associate protocol inputs with the input nodes".into())?;
 
         Ok(session)
@@ -114,6 +115,7 @@ where
         &mut self,
         private_data: Option<&P::PrivateData>,
         shared_data: &P::SharedData,
+        rng: Option<SP::Rng>,
     ) -> Result<(), RuntimeError> {
         let protocol_inputs = ProtocolInputs::<SP, P>::new();
 
@@ -131,11 +133,20 @@ where
         )
         .or_with_context(|| "Failed to add the shared data to the storage".into())?;
 
+        if let Some(rng) = rng {
+            self.add_scalar(
+                &ScalarTag::from(protocol_inputs.rng().as_ref().store_in.clone()),
+                Value::new(rng),
+            )
+            .or_with_context(|| "Failed to add the RNG to the storage".into())?;
+        }
+
         Ok(())
     }
 
     /// Creates a new session with the given party identity (signer), and session ID.
     pub fn new(
+        rng: &mut SP::Rng,
         id: SessionId<SP>,
         signer: SP::Signer,
         private_data: &P::PrivateData,
@@ -146,6 +157,8 @@ where
             .or_with_context(|| "Failed to build the protocol graph".into())?;
         Self::new_inner(
             id,
+            // TODO: we need to make the RNG produce a value here, changing its state.
+            Some(rng.clone()),
             Some(signer),
             &verifier,
             &output_node,
@@ -167,12 +180,13 @@ where
         let output_node = AnyNode::from(full_graph)
             .get_reproduction_subtree(subtree_root, guilty_party, associated_data)
             .or_with_context(|| format!("Failed to extract the reproduction subtree for node `{subtree_root}`"))?;
-        Self::new_inner(id, None, reported_by, &output_node, None, shared_data)
+        Self::new_inner(id, None, None, reported_by, &output_node, None, shared_data)
     }
 
     /// Creates a new session applying some replacements to the node graph (for testing purposes).
     #[cfg(feature = "dev")]
     pub fn new_with_replacements(
+        rng: &mut SP::Rng,
         id: SessionId<SP>,
         signer: SP::Signer,
         private_data: &P::PrivateData,
@@ -189,6 +203,7 @@ where
         }
         Self::new_inner(
             id,
+            Some(rng.clone()),
             Some(signer),
             &verifier,
             &output_node,

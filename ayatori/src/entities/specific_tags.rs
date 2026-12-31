@@ -336,6 +336,7 @@ impl<'a> From<&'a CollectedTag> for AnyTagRef<'a> {
 pub(crate) struct ConstantTag {
     // Note: this tag is always a leaf node, so it is never prefixed.
     // Thus its name is not a `FullName`
+    // TODO: make it an enum with only "public" and "private" values
     name: String,
 }
 
@@ -371,6 +372,41 @@ impl<'a> From<&'a ConstantTag> for ScalarTagRef<'a> {
 
 impl<'a> From<&'a ConstantTag> for AnyTagRef<'a> {
     fn from(source: &'a ConstantTag) -> Self {
+        Self::Scalar(ScalarTagRef::from(source))
+    }
+}
+
+/// RNG argument to a protocol.
+// There is only ever one RNG, so it's an empty struct.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub(crate) struct RngTag;
+
+impl Display for RngTag {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> Result<(), fmt::Error> {
+        write!(f, "RNG")
+    }
+}
+
+impl From<RngTag> for ScalarTag {
+    fn from(source: RngTag) -> Self {
+        Self::Rng(source)
+    }
+}
+
+impl From<RngTag> for AnyTag {
+    fn from(source: RngTag) -> Self {
+        Self::Scalar(ScalarTag::from(source))
+    }
+}
+
+impl<'a> From<&'a RngTag> for ScalarTagRef<'a> {
+    fn from(source: &'a RngTag) -> Self {
+        Self::Rng(source)
+    }
+}
+
+impl<'a> From<&'a RngTag> for AnyTagRef<'a> {
+    fn from(source: &'a RngTag) -> Self {
         Self::Scalar(ScalarTagRef::from(source))
     }
 }

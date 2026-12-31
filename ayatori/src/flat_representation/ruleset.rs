@@ -75,6 +75,7 @@ impl<SP: SessionParameters> PropagatedGroups<SP> {
                 // Driven nodes: if it's a mapping node, take the set of IDs it needs to be calculated for,
                 // and propagate it to the arguments.
                 AnyNode::Constant(_)
+                | AnyNode::SessionRng(_)
                 | AnyNode::MergeScalars(_)
                 | AnyNode::ComputeScalar(_)
                 | AnyNode::SerializeAndSignBC(_)
@@ -136,6 +137,9 @@ impl<SP: SessionParameters> Ruleset<SP> {
         for node in output_node.flattened_leaves_first() {
             match node {
                 AnyNode::Constant(_node) => {
+                    // The values for these will be pre-filled by Session
+                }
+                AnyNode::SessionRng(_node) => {
                     // The values for these will be pre-filled by Session
                 }
                 AnyNode::ComputeScalar(node) => {
