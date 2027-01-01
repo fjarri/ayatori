@@ -8,11 +8,12 @@ use super::{
     union_nodes::{BroadcastArg, CollectArg, ComputeMappingArg, ComputeScalarArg, DirectMessageArg},
 };
 use crate::{
-    entities::{Erasable, OneOrBoth},
+    entities::{Erasable, OneOrBoth, VerifiedValue},
     graph_representation::typed_nodes::TDeserializeAndCheck,
     traits::SessionParameters,
 };
 
+// TODO: is it essentially the same as ScalarFnArg?
 pub trait TComputeScalarArg<SP: SessionParameters> {
     type Type: Erasable;
 
@@ -304,7 +305,7 @@ where
     SP: SessionParameters,
     T: Erasable,
 {
-    type Type = T;
+    type Type = VerifiedValue<SP>;
 
     fn erase(&self) -> CollectArg<SP> {
         CollectArg::Receive(self.inner_ref().get_strong_ref())

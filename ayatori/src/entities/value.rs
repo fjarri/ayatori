@@ -57,8 +57,10 @@ where
     }
 }
 
+// TODO: temporarily made `pub` to accommodate replacement nodes.
+// When they take typed functions, can be made pub(crate) again.
 #[derive(Clone)]
-pub(crate) struct Value(Arc<dyn ErasableInternal>);
+pub struct Value(Arc<dyn ErasableInternal>);
 
 impl Debug for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> Result<(), fmt::Error> {

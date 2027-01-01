@@ -17,7 +17,7 @@ use crate::{traced_error::TraceableResult, traits::SessionParameters};
 #[cfg(doc)]
 use crate::protocol_author_api::{
     Collect, ComputeMapping, ComputeScalar, MergeScalars, Protocol, SerializeAndSignBC, SerializeAndSignDM,
-    compute_forked_scalar, compute_forked_scalar_with_rng,
+    compute_forked_scalar,
 };
 
 /// Arguments for the function in [`SerializeAndSignBC`] and [`SerializeAndSignDM`] nodes.
@@ -222,7 +222,7 @@ impl<SP: SessionParameters> Args<SP> {
 }
 
 /// A type used as the return value of functions in fork nodes
-/// (see [`compute_forked_scalar`] and [`compute_forked_scalar_with_rng`]).
+/// (see [`compute_forked_scalar`]).
 #[derive(Debug)]
 pub enum OneOrBoth<L, R> {
     /// Only the first option is returned and stored.

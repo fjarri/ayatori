@@ -9,7 +9,8 @@ use ayatori::{
         BinaryFormat, BlockMessagesRule, Replacement, RunSyncConfig, TestSessionParams, TestSigner, run_sessions_sync,
     },
     protocol_author_api::{
-        Args, BuildContext, FullName, ProtocolInputs, TComputeScalar, UnattributableError, compute_scalar_with_rng,
+        Args, BuildContext, CallContext, FullName, ProtocolInputs, TComputeScalar, UnattributableError, Value,
+        compute_scalar,
     },
     protocol_user_api::*,
     signature::{
@@ -23,7 +24,7 @@ use crate::{
     sharding::{FullShardSet, Scheme, ShardKind},
 };
 
-type Value = u64;
+type Data = u64;
 
 #[derive_where::derive_where(Debug, Clone)]
 struct SharedData<SP: SessionParameters> {
@@ -38,7 +39,7 @@ impl<SP: SessionParameters> Protocol<SP> for WrapperProtocol {
     type PrivateData = ();
     type BuildData = SharedData<SP>;
     type SharedData = SharedData<SP>;
-    type OutputNode = TComputeScalar<SP, Option<Value>>;
+    type OutputNode = TComputeScalar<SP, Option<Data>>;
 
     fn make_build_data(shared_data: &Self::SharedData) -> Self::BuildData {
         shared_data.clone()
@@ -54,7 +55,7 @@ impl<SP: SessionParameters> Protocol<SP> for WrapperProtocol {
 
     fn build(
         context: &BuildContext<SP, Self>,
-        _inputs: ProtocolInputs<SP, Self>,
+        inputs: ProtocolInputs<SP, Self>,
     ) -> Result<Self::OutputNode, RuntimeError> {
         let build_data = context.build_data();
         let rbc_build_data = BuildData::new(
@@ -66,11 +67,9 @@ impl<SP: SessionParameters> Protocol<SP> for WrapperProtocol {
         if build_data.sender.is_some() {
             Ok(rbc_receiver(&rbc_build_data, ()))
         } else {
-            let to_broadcast = compute_scalar_with_rng(
-                "to_broadcast",
-                |rng: &mut SP::Rng, _args| Ok(rng.try_next_u64().unwrap()),
-                (),
-            );
+            let to_broadcast = compute_scalar("to_broadcast", (inputs.rng(),), |mut rng: (SP::Rng,)| {
+                Ok(rng.0.try_next_u64().unwrap())
+            });
             Ok(rbc_sender(&rbc_build_data, (&to_broadcast,)))
         }
     }
@@ -243,7 +242,8 @@ fn unresponsive_party() {
 #[expect(clippy::unnecessary_wraps)]
 fn malicious_make_shards<SP: SessionParameters>(
     orig_value: &(Scheme, FullShardSet),
-    _args: &Args<SP>,
+    _args: &[Value],
+    _context: &CallContext<SP>,
 ) -> Result<(Scheme, FullShardSet), UnattributableError> {
     let (scheme, mut shards) = orig_value.clone();
     for shard in shards.as_mut() {

@@ -5,11 +5,11 @@ use signature::rand_core::SeedableRng;
 
 use super::{
     specific_nodes::{GeneralizedNode, Node, SessionRng},
-    typed_nodes::{TCollect, TComputeScalar},
+    typed_nodes::{TCollect, TComputeScalar, TConstant, TMergeScalars},
     union_nodes::ComputeScalarArg,
 };
 use crate::{
-    entities::{Erasable, RuntimeError, Value},
+    entities::{Erasable, OneOrBoth, RuntimeError, Value},
     traced_error::TraceableResult,
     traits::SessionParameters,
 };
@@ -87,6 +87,26 @@ impl<SP: SessionParameters, T: Erasable> ExtractArg<SP> for ExtractMap<T> {
 }
 
 #[derive(Debug)]
+pub struct ExtractOneOrBoth<L, R>(PhantomData<fn() -> (L, R)>);
+
+impl<SP: SessionParameters, L: Erasable, R: Erasable> ExtractArg<SP> for ExtractOneOrBoth<L, R> {
+    type Ref<'a> = OneOrBoth<&'a L, &'a R>;
+
+    #[expect(private_interfaces)]
+    fn extract<'a>(value: &'a Value, _context: &CallContext<SP>) -> Result<Self::Ref<'a>, RuntimeError> {
+        let merged_value = value.downcast_ref::<OneOrBoth<Value, Value>>()?;
+        Ok(match merged_value {
+            OneOrBoth::Left(left) => OneOrBoth::Left(left.downcast_ref::<L>()?),
+            OneOrBoth::Right(right) => OneOrBoth::Right(right.downcast_ref::<R>()?),
+            OneOrBoth::Both { left, right } => OneOrBoth::Both {
+                left: left.downcast_ref::<L>()?,
+                right: right.downcast_ref::<R>()?,
+            },
+        })
+    }
+}
+
+#[derive(Debug)]
 pub struct ExtractRng<SP>(PhantomData<fn() -> SP>);
 
 impl<SP: SessionParameters> ExtractArg<SP> for ExtractRng<SP> {
@@ -102,6 +122,43 @@ impl<SP: SessionParameters> ExtractArg<SP> for ExtractRng<SP> {
             .map_err(|_err| RuntimeError::new("Failed to fork an RNG"))
     }
 }
+
+impl<SP: SessionParameters, T: Erasable> ScalarFnArg<SP> for TComputeScalar<SP, T> {
+    type Extract = ExtractRef<T>;
+    fn node(&self) -> ComputeScalarArg<SP> {
+        self.inner_ref().get_strong_ref().into()
+    }
+}
+
+impl<SP: SessionParameters, T: Erasable> ScalarFnArg<SP> for TConstant<SP, T> {
+    type Extract = ExtractRef<T>;
+    fn node(&self) -> ComputeScalarArg<SP> {
+        self.inner_ref().get_strong_ref().into()
+    }
+}
+
+impl<SP: SessionParameters, T: Erasable> ScalarFnArg<SP> for TCollect<SP, T> {
+    type Extract = ExtractMap<T>;
+    fn node(&self) -> ComputeScalarArg<SP> {
+        self.inner_ref().get_strong_ref().into()
+    }
+}
+
+impl<SP: SessionParameters, L: Erasable, R: Erasable> ScalarFnArg<SP> for TMergeScalars<SP, L, R> {
+    type Extract = ExtractOneOrBoth<L, R>;
+    fn node(&self) -> ComputeScalarArg<SP> {
+        self.inner_ref().get_strong_ref().into()
+    }
+}
+
+impl<SP: SessionParameters> ScalarFnArg<SP> for Node<SessionRng<SP>> {
+    type Extract = ExtractRng<SP>;
+    fn node(&self) -> ComputeScalarArg<SP> {
+        self.get_strong_ref().into()
+    }
+}
+
+// Macro implementations for different tuple sizes.
 
 fn next_arg<'a, SP: SessionParameters, X: ExtractArg<SP>>(
     iter: &mut core::slice::Iter<'a, Value>,
@@ -120,42 +177,62 @@ fn ensure_exhausted(mut iter: core::slice::Iter<'_, Value>) -> Result<(), Runtim
     }
 }
 
-impl<SP: SessionParameters, A: ExtractArg<SP> + 'static> ExtractArgs<SP> for (A,) {
-    type Refs<'a> = (A::Ref<'a>,);
+// TODO: is `static` bound needed here?
+macro_rules! impl_extract_args {
+    () => {
+        impl<SP: SessionParameters> ExtractArgs<SP> for () {
+            type Refs<'a> = ();
 
-    #[expect(private_interfaces)]
-    fn extract<'a>(values: &'a [Value], context: &CallContext<SP>) -> Result<Self::Refs<'a>, RuntimeError> {
-        let mut iter = values.iter();
-        let result = (next_arg::<SP, A>(&mut iter, context)?,);
-        ensure_exhausted(iter)?;
-        Ok(result)
-    }
+            fn extract<'a>(_values: &'a [Value], _context: &CallContext<SP>) -> Result<Self::Refs<'a>, RuntimeError> {
+                Ok(())
+            }
+        }
+    };
+    ($($arg:ident),+ $(,)?) => {
+        impl<SP: SessionParameters, $($arg: ExtractArg<SP> + 'static),+> ExtractArgs<SP> for ($($arg,)+) {
+            type Refs<'a> = ($($arg::Ref<'a>,)+);
+
+            fn extract<'a>(values: &'a [Value], context: &CallContext<SP>) -> Result<Self::Refs<'a>, RuntimeError> {
+                let mut iter = values.iter();
+                let result = ($(next_arg::<SP, $arg>(&mut iter, context)?,)+);
+                ensure_exhausted(iter)?;
+                Ok(result)
+            }
+        }
+    };
 }
 
-impl<SP: SessionParameters, T: Erasable> ScalarFnArg<SP> for TComputeScalar<SP, T> {
-    type Extract = ExtractRef<T>;
-    fn node(&self) -> ComputeScalarArg<SP> {
-        self.inner_ref().get_strong_ref().into()
-    }
+impl_extract_args!();
+impl_extract_args!(A1);
+impl_extract_args!(A1, A2);
+impl_extract_args!(A1, A2, A3);
+impl_extract_args!(A1, A2, A3, A4);
+
+macro_rules! impl_scalar_fn_args {
+    () => {
+        impl<SP: SessionParameters> ScalarFnArgs<SP> for () {
+            type Types = ();
+
+            fn nodes(self) -> Vec<ComputeScalarArg<SP>> {
+                vec![]
+            }
+        }
+    };
+    ($($arg:ident),+ $(,)?) => {
+        impl<SP: SessionParameters, $($arg: ScalarFnArg<SP>),*> ScalarFnArgs<SP> for ($(&$arg,)+) {
+            type Types = ($($arg::Extract,)+);
+
+            #[expect(non_snake_case)]
+            fn nodes(self) -> Vec<ComputeScalarArg<SP>> {
+                let ($($arg,)*) = self;
+                vec![$($arg.node()),+]
+            }
+        }
+    };
 }
 
-impl<SP: SessionParameters, T: Erasable> ScalarFnArg<SP> for TCollect<SP, T> {
-    type Extract = ExtractMap<T>;
-    fn node(&self) -> ComputeScalarArg<SP> {
-        self.inner_ref().get_strong_ref().into()
-    }
-}
-
-impl<SP: SessionParameters> ScalarFnArg<SP> for Node<SessionRng<SP>> {
-    type Extract = ExtractRng<SP>;
-    fn node(&self) -> ComputeScalarArg<SP> {
-        self.get_strong_ref().into()
-    }
-}
-
-impl<SP: SessionParameters, X: ScalarFnArg<SP>> ScalarFnArgs<SP> for (&X,) {
-    type Types = (X::Extract,);
-    fn nodes(self) -> Vec<ComputeScalarArg<SP>> {
-        vec![self.0.node()]
-    }
-}
+impl_scalar_fn_args!();
+impl_scalar_fn_args!(A1);
+impl_scalar_fn_args!(A1, A2);
+impl_scalar_fn_args!(A1, A2, A3);
+impl_scalar_fn_args!(A1, A2, A3, A4);

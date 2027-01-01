@@ -1,4 +1,4 @@
-use alloc::collections::BTreeSet;
+use alloc::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -16,8 +16,10 @@ struct Message2<Id>(Id, Id);
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Message3<Id>(Id, Id);
 
-fn make_scalar_value<SP: SessionParameters>(args: &Args<SP>) -> Result<Message1<SP::Verifier>, UnattributableError> {
-    Ok(Message1(args.my_id().clone()))
+fn make_scalar_value<SP: SessionParameters>(
+    args: (&SP::Verifier,),
+) -> Result<Message1<SP::Verifier>, UnattributableError> {
+    Ok(Message1(args.0.clone()))
 }
 
 fn make_mapping_elem<SP: SessionParameters>(
@@ -34,23 +36,29 @@ fn make_mapping_elem_sans_me<SP: SessionParameters>(
     Ok(Message3(args.my_id().clone(), id.clone()))
 }
 
-fn gen_output<SP: SessionParameters>(args: &Args<SP>) -> Result<(), UnattributableError> {
-    let xs = args.get_map::<Message1<SP::Verifier>>(0)?;
+fn gen_output<SP: SessionParameters>(
+    args: (
+        &SP::Verifier,
+        BTreeMap<&SP::Verifier, &Message1<SP::Verifier>>,
+        BTreeMap<&SP::Verifier, &Message2<SP::Verifier>>,
+        BTreeMap<&SP::Verifier, &Message3<SP::Verifier>>,
+    ),
+) -> Result<(), UnattributableError> {
+    let (my_id, xs, ys, zs) = args;
+
     for (id, x) in xs {
         assert_eq!(id, &x.0);
     }
 
-    let ys = args.get_map::<Message2<SP::Verifier>>(1)?;
     for (id, y) in ys {
         assert_eq!(id, &y.0);
-        assert_eq!(args.my_id(), &y.1);
+        assert_eq!(my_id, &y.1);
     }
 
-    let zs = args.get_map::<Message3<SP::Verifier>>(2)?;
-    assert!(!zs.contains_key(args.my_id()));
+    assert!(!zs.contains_key(my_id));
     for (id, z) in zs {
         assert_eq!(id, &z.0);
-        assert_eq!(args.my_id(), &z.1);
+        assert_eq!(my_id, &z.1);
     }
 
     Ok(())
@@ -80,7 +88,9 @@ impl<SP: SessionParameters> Protocol<SP> for TestProtocol {
 
         let all_parties = context.build_data();
 
-        let my_x = compute_scalar("my_x", make_scalar_value, ());
+        let my_id = constant("my_id", context.my_id().clone());
+
+        let my_x = compute_scalar("my_x", (&my_id,), make_scalar_value::<SP>);
         let x_broadcasted = message_x_out.send(&my_x, all_parties.ids());
         let x = message_x_in.receive();
         let all_x = collect(&x, all_parties);
@@ -98,7 +108,7 @@ impl<SP: SessionParameters> Protocol<SP> for TestProtocol {
         let z = message_z_in.receive();
         let all_z = collect(&z, &my_z_group);
 
-        let output = compute_scalar("output", gen_output, (&all_x, &all_y, &all_z))
+        let output = compute_scalar("output", (&my_id, &all_x, &all_y, &all_z), gen_output::<SP>)
             .with_dependency(&x_broadcasted)
             .with_dependency(&y_sent)
             .with_dependency(&z_sent);

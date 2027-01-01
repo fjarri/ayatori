@@ -19,8 +19,8 @@ use super::{
 use crate::{
     entities::{
         AnyTagRef, AssociatedData, ComputedScalarTag, EvidenceVerdict, FullName, MappingTag, MaybeAttributableError,
-        RuntimeError, SimpleMappingFunction, SimpleScalarFunction, ThresholdGroup, UnattributableError,
-        UnattributableMappingFunction, UnattributableScalarFunction, Value,
+        RuntimeError, SimpleMappingFunction, SimpleScalarFunction, TUnattributableScalarFunction, ThresholdGroup,
+        UnattributableError, UnattributableMappingFunction, Value,
     },
     traced_error::TraceableResult,
     traits::SessionParameters,
@@ -74,17 +74,8 @@ impl<SP: SessionParameters> AnyNode<SP> {
 
         for node in subnodes {
             match node {
-                Self::ComputeScalar(node) => {
-                    match &node.as_ref().kind {
-                        ComputeScalarKind::Simple { function } => {
-                            if !function.is_deterministic() {
-                                return Reproducibility::NotAvailable;
-                            }
-                        }
-                        ComputeScalarKind::ThirdPartyAttributable { .. } => {
-                            // Verification functions do not depend on RNG, so they are always reproducible.
-                        }
-                    }
+                // Reproducible as long as arguments are reproducible
+                Self::ComputeScalar(_node) => {
                 }
                 Self::ComputeMapping(node) => {
                     match &node.as_ref().kind {
@@ -241,13 +232,17 @@ impl<SP: SessionParameters> AnyNode<SP> {
         let wrapped = Node::new(ComputeScalar {
             store_in: original_output_tag,
             kind: ComputeScalarKind::Simple {
-                function: SimpleScalarFunction::Unattributable(UnattributableScalarFunction::new_with_name(
+                function: SimpleScalarFunction::TUnattributable(TUnattributableScalarFunction::new_with_name(
                     "<evidence_verification_output>",
-                    move |args| {
-                        let map = args.get_map::<EvidenceVerdict>(0)?;
+                    move |args, _context| {
+                        let map = args
+                            .first()
+                            .ok_or_else(|| RuntimeError::new("Not enough arguments"))?
+                            .downcast_ref::<BTreeMap<SP::Verifier, Value>>()?;
                         let verdict: &EvidenceVerdict = map
                             .get(&guilty_party)
-                            .ok_or_else(|| RuntimeError::new("Guilty party entry not found"))?;
+                            .ok_or_else(|| RuntimeError::new("Guilty party entry not found"))?
+                            .downcast_ref::<EvidenceVerdict>()?;
                         Ok(Value::new(verdict.clone()))
                     },
                 )),

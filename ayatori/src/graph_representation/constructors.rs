@@ -31,7 +31,7 @@ use crate::{
         ThirdPartyAttributableMappingFunction, ThirdPartyAttributableScalarFunction,
         ThirdPartyAttributableVerificationFunction, ThirdPartyError, UnattributableError,
         UnattributableMappingFunction, UnattributableMappingFunctionWithRng, UnattributableOptionalScalarFunction,
-        UnattributableScalarFunction, UnattributableScalarFunctionWithRng, Value,
+        Value,
     },
     traced_error::TraceableResult,
     traits::SessionParameters,
@@ -64,36 +64,12 @@ pub fn constant<SP: SessionParameters, Ret: Erasable>(name: &str, value: Ret) ->
     let node = Node::new(ComputeScalar {
         store_in: ComputedScalarTag::new(name),
         kind: ComputeScalarKind::Simple {
-            function: SimpleScalarFunction::Unattributable(UnattributableScalarFunction::new_with_name(
+            function: SimpleScalarFunction::TUnattributable(TUnattributableScalarFunction::new_with_name(
                 name,
-                move |_args| Ok(erased_value.clone()),
+                move |_args, _context| Ok(erased_value.clone()),
             )),
         },
         args: Vec::new(),
-        dependencies: Vec::new(),
-    });
-    TComputeScalar::new(node)
-}
-
-/// Creates a scalar node that repackages another scalar node.
-///
-/// Used to attach dependencies to an externally passed node.
-// TODO: review this when fixing the bug with creting duplicate slots when adding dependencies
-// Why do we even need to attach dependencies to an externally passed node?
-#[must_use]
-pub fn scalar_alias<SP: SessionParameters, T: Erasable>(
-    name: &str,
-    node: &impl TComputeScalarArg<SP, Type = T>,
-) -> TComputeScalar<SP, T> {
-    let node = Node::new(ComputeScalar {
-        store_in: ComputedScalarTag::new(name),
-        kind: ComputeScalarKind::Simple {
-            function: SimpleScalarFunction::Unattributable(UnattributableScalarFunction::new_with_name(
-                "alias",
-                move |args| Ok(args.get_value(0)?.clone()),
-            )),
-        },
-        args: vec![node.erase()],
         dependencies: Vec::new(),
     });
     TComputeScalar::new(node)
@@ -122,24 +98,7 @@ pub fn mapping_alias<SP: SessionParameters, T: Erasable>(
 }
 
 /// Calls `function` and saves the result to the scalar slot `name`.
-pub fn compute_scalar<SP: SessionParameters, Ret: Erasable>(
-    name: &str,
-    function: impl 'static + Send + Sync + Fn(&Args<SP>) -> Result<Ret, UnattributableError>,
-    args: impl TComputeScalarArgs<SP>,
-) -> TComputeScalar<SP, Ret> {
-    let node = Node::new(ComputeScalar {
-        store_in: ComputedScalarTag::new(name),
-        kind: ComputeScalarKind::Simple {
-            function: SimpleScalarFunction::Unattributable(UnattributableScalarFunction::new_erased(function)),
-        },
-        args: args.erase(),
-        dependencies: Vec::new(),
-    });
-    TComputeScalar::new(node)
-}
-
-/// Calls `function` and saves the result to the scalar slot `name`.
-pub fn compute_scalar_typed<SP, A, R, F>(name: &str, args: A, function: F) -> TComputeScalar<SP, R>
+pub fn compute_scalar<SP, A, R, F>(name: &str, args: A, function: F) -> TComputeScalar<SP, R>
 where
     SP: SessionParameters,
     A: ScalarFnArgs<SP>,
@@ -156,25 +115,6 @@ where
         store_in: ComputedScalarTag::new(name),
         kind: ComputeScalarKind::Simple { function },
         args: args.nodes(),
-        dependencies: Vec::new(),
-    });
-    TComputeScalar::new(node)
-}
-
-/// Same as [`compute_scalar`], but `function` may use an RNG.
-pub fn compute_scalar_with_rng<SP: SessionParameters, Ret: Erasable>(
-    name: &str,
-    function: impl 'static + Send + Sync + Fn(&mut SP::Rng, &Args<SP>) -> Result<Ret, UnattributableError>,
-    args: impl TComputeScalarArgs<SP>,
-) -> TComputeScalar<SP, Ret> {
-    let node = Node::new(ComputeScalar {
-        store_in: ComputedScalarTag::new(name),
-        kind: ComputeScalarKind::Simple {
-            function: SimpleScalarFunction::UnattributableWithRng(UnattributableScalarFunctionWithRng::new_erased(
-                function,
-            )),
-        },
-        args: args.erase(),
         dependencies: Vec::new(),
     });
     TComputeScalar::new(node)
@@ -226,28 +166,21 @@ fn fork_right<SP: SessionParameters, LRet: Erasable + Clone, RRet: Erasable + Cl
 ///
 /// Both `lname` and `rname` results may or may not be created (and therefore won't trigger any dependent nodes),
 /// depending on what `function` returns.
-pub fn compute_forked_scalar<SP: SessionParameters, LRet: Erasable + Clone, RRet: Erasable + Clone>(
+pub fn compute_forked_scalar<SP, A, LRet, RRet, F>(
     fork_name: &str,
     lname: &str,
     rname: &str,
-    function: impl 'static + Send + Sync + Fn(&Args<SP>) -> Result<OneOrBoth<LRet, RRet>, UnattributableError>,
-    args: impl TComputeScalarArgs<SP>,
-) -> (TComputeScalar<SP, LRet>, TComputeScalar<SP, RRet>) {
-    let fork = compute_scalar(fork_name, function, args);
-    let lnode = fork_left::<SP, LRet, RRet>(lname, &fork);
-    let rnode = fork_right::<SP, LRet, RRet>(rname, &fork);
-    (lnode, rnode)
-}
-
-/// Same as [`compute_forked_scalar`], but `function` may use an RNG.
-pub fn compute_forked_scalar_with_rng<SP: SessionParameters, LRet: Erasable + Clone, RRet: Erasable + Clone>(
-    fork_name: &str,
-    lname: &str,
-    rname: &str,
-    function: impl 'static + Send + Sync + Fn(&mut SP::Rng, &Args<SP>) -> Result<OneOrBoth<LRet, RRet>, UnattributableError>,
-    args: impl TComputeScalarArgs<SP>,
-) -> (TComputeScalar<SP, LRet>, TComputeScalar<SP, RRet>) {
-    let fork = compute_scalar_with_rng(fork_name, function, args);
+    args: A,
+    function: F,
+) -> (TComputeScalar<SP, LRet>, TComputeScalar<SP, RRet>)
+where
+    SP: SessionParameters,
+    A: ScalarFnArgs<SP>,
+    LRet: Erasable + Clone,
+    RRet: Erasable + Clone,
+    F: 'static + Send + Sync + for<'a> Fn(Refs<'a, SP, A::Types>) -> Result<OneOrBoth<LRet, RRet>, UnattributableError>,
+{
+    let fork = compute_scalar(fork_name, args, function);
     let lnode = fork_left::<SP, LRet, RRet>(lname, &fork);
     let rnode = fork_right::<SP, LRet, RRet>(rname, &fork);
     (lnode, rnode)

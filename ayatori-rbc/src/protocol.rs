@@ -24,17 +24,17 @@ struct ValueMessage<SP: SessionParameters> {
 struct EchoMessage<SP: SessionParameters>(SignedValue<SP>);
 
 fn make_shards<SP: SessionParameters, T: Erasable + Serialize>(
-    args: &Args<SP>,
+    args: (&T, &usize, &BTreeSet<SP::Verifier>),
 ) -> Result<(Scheme, FullShardSet), UnattributableError> {
-    let value = args.get::<T>(0)?;
-    let threshold = args.get::<usize>(1)?;
-    let receivers = args.get::<BTreeSet<SP::Verifier>>(2)?;
+    let (value, threshold, receivers) = args;
     let (scheme, shards) = sharding::new_set::<SP::WireFormat, _>(value, receivers.len(), *threshold)?;
     Ok((scheme, shards))
 }
 
-fn make_merkle_tree<SP: SessionParameters>(args: &Args<SP>) -> Result<MerkleTree<SP::Digest>, UnattributableError> {
-    let scheme_and_shards = args.get::<(Scheme, FullShardSet)>(0)?;
+fn make_merkle_tree<SP: SessionParameters>(
+    args: (&(Scheme, FullShardSet),),
+) -> Result<MerkleTree<SP::Digest>, UnattributableError> {
+    let scheme_and_shards = args.0;
     let tree = MerkleTree::new(scheme_and_shards.1.as_numbered_shards())?;
     Ok(tree)
 }
@@ -64,9 +64,10 @@ fn make_value_message<SP: SessionParameters>(
     })
 }
 
-fn make_echo<SP: SessionParameters>(args: &Args<SP>) -> Result<EchoMessage<SP>, UnattributableError> {
-    let message_map = args.get_map::<VerifiedValue<SP>>(1)?;
-    let sender = args.get::<SP::Verifier>(0)?;
+fn make_echo<SP: SessionParameters>(
+    args: (&SP::Verifier, BTreeMap<&SP::Verifier, &VerifiedValue<SP>>),
+) -> Result<EchoMessage<SP>, UnattributableError> {
+    let (sender, message_map) = args;
     let message = message_map.get(sender).ok_or_else(|| {
         RuntimeError::new(format!(
             "Sender {sender:?} is expected to be present in received messages map"
@@ -77,9 +78,9 @@ fn make_echo<SP: SessionParameters>(args: &Args<SP>) -> Result<EchoMessage<SP>, 
 }
 
 fn make_receivers_to_indices<SP: SessionParameters>(
-    args: &Args<SP>,
+    args: (&BTreeSet<SP::Verifier>,),
 ) -> Result<BTreeMap<SP::Verifier, usize>, UnattributableError> {
-    let receivers = args.get::<BTreeSet<SP::Verifier>>(0)?;
+    let receivers = args.0;
     let receivers_to_indices = receivers
         .iter()
         .enumerate()
@@ -94,10 +95,14 @@ struct OriginalMessage<SP: SessionParameters> {
     value_message: ValueMessage<SP>,
 }
 
-fn make_original_message<SP: SessionParameters>(args: &Args<SP>) -> Result<OriginalMessage<SP>, UnattributableError> {
-    let signed_value_map = args.get_map::<VerifiedValue<SP>>(1)?;
-    let message_map = args.get_map::<ValueMessage<SP>>(2)?;
-    let sender = args.get::<SP::Verifier>(0)?;
+fn make_original_message<SP: SessionParameters>(
+    args: (
+        &SP::Verifier,
+        BTreeMap<&SP::Verifier, &VerifiedValue<SP>>,
+        BTreeMap<&SP::Verifier, &ValueMessage<SP>>,
+    ),
+) -> Result<OriginalMessage<SP>, UnattributableError> {
+    let (sender, signed_value_map, message_map) = args;
 
     let signed_value = signed_value_map.get(sender).ok_or_else(|| {
         RuntimeError::new(format!(
@@ -263,10 +268,9 @@ fn verify_interpolate_and_check_root_error<SP: SessionParameters>(
 }
 
 fn finalize<SP: SessionParameters, T: Erasable + for<'de> Deserialize<'de>>(
-    args: &Args<SP>,
+    args: (BTreeMap<&SP::Verifier, &ProcessedEchoMessage<SP>>, &OriginalMessage<SP>),
 ) -> Result<Option<T>, UnattributableError> {
-    let original_message = args.get::<OriginalMessage<SP>>(1)?;
-    let processed_echos = args.get_map::<ProcessedEchoMessage<SP>>(0)?;
+    let (processed_echos, original_message) = args;
     let value = sharding::assemble::<SP::WireFormat, T>(
         original_message.value_message.scheme,
         processed_echos.values().map(|echo| &echo.value_message.shard),
@@ -352,17 +356,17 @@ where
     let readies_to_finalize = f.checked_mul(2).expect(no_overflow).checked_add(1).expect(no_overflow);
 
     let receivers = constant("receivers", build_data.receivers.clone());
-    let receivers_to_indices = compute_scalar("receivers_to_indices", make_receivers_to_indices, (&receivers,));
+    let receivers_to_indices = compute_scalar("receivers_to_indices", (&receivers,), make_receivers_to_indices::<SP>);
 
     #[expect(clippy::option_if_let_else)]
     let all_shards_sent = if let Some(to_broadcast) = to_broadcast {
         let threshold = constant("threshold", echos_to_finalize);
         let scheme_and_shards = compute_scalar(
             "scheme_and_shards",
-            make_shards::<SP, T>,
             (to_broadcast, &threshold, &receivers),
+            make_shards::<SP, T>,
         );
-        let merkle_tree = compute_scalar("merkle_tree", make_merkle_tree, (&scheme_and_shards,));
+        let merkle_tree = compute_scalar("merkle_tree", (&scheme_and_shards,), make_merkle_tree::<SP>);
 
         let value_messages = compute_mapping(
             "value_messages",
@@ -390,12 +394,12 @@ where
 
         let original_message = compute_scalar(
             "scheme",
-            make_original_message,
             (&sender_node, &value_signed_scalar, &value_deserialized_scalar),
+            make_original_message,
         )
         .with_dependency(all_shards_sent);
 
-        let echo = compute_scalar("echo", make_echo, (&sender_node, &value_signed_scalar, &receivers))
+        let echo = compute_scalar("echo", (&sender_node, &value_signed_scalar), make_echo)
             .with_dependency(&value_deserialized_scalar);
 
         let echo_sent = message_echo_out.send(&echo, &build_data.receivers);
@@ -452,7 +456,7 @@ where
 
         let finalize_trigger = merge_scalars(&all_echos_to_finalize, &all_readies_to_finalize);
 
-        compute_scalar("output", finalize::<SP, T>, (&all_echos_to_finalize, &original_message))
+        compute_scalar("output", (&all_echos_to_finalize, &original_message), finalize::<SP, T>)
             .with_dependency(&echo_sent)
             .with_dependency(&finalize_trigger)
             .with_dependency(&ready_sent)

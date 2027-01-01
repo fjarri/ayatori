@@ -34,45 +34,29 @@ impl<SP: SessionParameters> Protocol<SP> for DistributedRng {
         // ANCHOR: build-inputs
         let threshold_parties = context.build_data();
         let all_parties = threshold_parties.ids();
-        let modulus = compute_scalar(
-            "modulus",
-            |args| Ok(args.get::<Self::SharedData>(0)?.0),
-            (inputs.shared(),),
-        );
+        let modulus =
+            compute_scalar("modulus", (inputs.shared(),), |args| Ok(args.0.0));
         // ANCHOR_END: build-inputs
 
         // ANCHOR: build-b
-        let my_b = compute_scalar_with_rng(
-            "my_b",
-            |rng, args| {
-                let modulus = args.get::<u32>(0)?;
-                Ok(rng.try_next_u32().unwrap() % modulus)
-            },
-            (&modulus,),
-        );
+        let my_b = compute_scalar("my_b", (inputs.rng(), &modulus), |args| {
+            let (mut rng, modulus) = args;
+            Ok(rng.try_next_u32().unwrap() % modulus)
+        });
         // ANCHOR_END: build-b
 
         // ANCHOR: build-r
-        let my_r = compute_scalar_with_rng(
-            "my_r",
-            |rng, args| {
-                let private_modulus = args.get::<u32>(0)?;
-                Ok(rng.try_next_u32().unwrap() % private_modulus)
-            },
-            (inputs.private(),),
-        );
+        let my_r = compute_scalar("my_r", (inputs.rng(), inputs.private()), |args| {
+            let (mut rng, private_modulus) = args;
+            Ok(rng.try_next_u32().unwrap() % private_modulus)
+        });
         // ANCHOR_END: build-r
 
         // ANCHOR: build-c
-        let my_c = compute_scalar(
-            "my_c",
-            |args| {
-                let b = args.get::<u32>(0)?;
-                let r = args.get::<u32>(1)?;
-                Ok(b + r)
-            },
-            (&my_b, &my_r),
-        );
+        let my_c = compute_scalar("my_c", (&my_b, &my_r), |args| {
+            let (b, r) = args;
+            Ok(b + r)
+        });
         // ANCHOR_END: build-c
 
         // ANCHOR: build-send-c
@@ -128,15 +112,10 @@ impl<SP: SessionParameters> Protocol<SP> for DistributedRng {
         // ANCHOR: build-finalize
         let all_commitments_correct = collect(&commitment_correct, threshold_parties);
         let all_b = collect(&b, threshold_parties);
-        let output = compute_scalar(
-            "output",
-            |args| {
-                let bs = args.get_map::<u32>(0)?;
-                let modulus = args.get::<u32>(1)?;
-                Ok(bs.values().copied().sum::<u32>() % modulus)
-            },
-            (&all_b, &modulus),
-        )
+        let output = compute_scalar("output", (&all_b, &modulus), |args| {
+            let (bs, modulus) = args;
+            Ok(bs.values().copied().sum::<u32>() % modulus)
+        })
         .with_dependency(&all_commitments_correct);
         Ok(output)
         // ANCHOR_END: build-finalize
@@ -222,7 +201,7 @@ mod tests {
                 if idx == 0 {
                     let replacement = Replacement::<SP>::compute_scalar(
                         &["my_c"],
-                        |orig_value: &u32, _args| Ok(*orig_value + 1),
+                        |orig_value: &u32, _args, _context| Ok(*orig_value + 1),
                     )
                     .unwrap();
                     S::new_with_replacements(

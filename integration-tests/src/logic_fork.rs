@@ -5,12 +5,12 @@ use ayatori::protocol_author_api::*;
 #[derive(Debug)]
 pub struct TestProtocol;
 
-fn forking_computation<SP: SessionParameters>(_args: &Args<SP>) -> Result<OneOrBoth<u64, String>, UnattributableError> {
+fn forking_computation(_args: ()) -> Result<OneOrBoth<u64, String>, UnattributableError> {
     Ok(OneOrBoth::Left(1))
 }
 
-fn merging_computation<SP: SessionParameters>(args: &Args<SP>) -> Result<u64, UnattributableError> {
-    let one_or_both = args.get_merged::<u64, String>(0)?;
+fn merging_computation(args: (OneOrBoth<&u64, &String>,)) -> Result<u64, UnattributableError> {
+    let one_or_both = args.0;
     if let OneOrBoth::Left(value) = one_or_both {
         Ok(*value)
     } else {
@@ -36,9 +36,9 @@ impl<SP: SessionParameters> Protocol<SP> for TestProtocol {
         _context: &BuildContext<SP, Self>,
         _inputs: ProtocolInputs<SP, Self>,
     ) -> Result<Self::OutputNode, RuntimeError> {
-        let (my_x, my_y) = compute_forked_scalar("x-or-y", "my_x", "my_y", forking_computation, ());
+        let (my_x, my_y) = compute_forked_scalar("x-or-y", "my_x", "my_y", (), forking_computation);
         let merged = merge_scalars(&my_x, &my_y);
-        let output = compute_scalar("output", merging_computation, (&merged,));
+        let output = compute_scalar("output", (&merged,), merging_computation);
         Ok(output)
     }
 }

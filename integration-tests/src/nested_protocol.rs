@@ -27,11 +27,11 @@ fn nested_protocol<SP: SessionParameters>(
     let (p2,) = input;
 
     // TODO: is it possible to elide `<SP>` here?
-    let my_x = compute_scalar_typed("my_x", (p2,), make_protocol2_value);
+    let my_x = compute_scalar("my_x", (p2,), make_protocol2_value);
     let x_broadcasted = message_x_out.send(&my_x, all_parties.ids());
     let x = message_x_in.receive();
     let all_x = collect(&x, all_parties);
-    let output = compute_scalar_typed("output", (&all_x,), make_protocol2_output::<SP>).with_dependency(&x_broadcasted);
+    let output = compute_scalar("output", (&all_x,), make_protocol2_output::<SP>).with_dependency(&x_broadcasted);
     Ok(output)
 }
 
@@ -47,13 +47,17 @@ pub struct Protocol1SharedData<SP: SessionParameters> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Protocol1Message(u64);
 
-fn make_protocol1_value<SP: SessionParameters>(args: &Args<SP>) -> Result<Protocol1Message, UnattributableError> {
-    let p1 = args.get::<Protocol1SharedData<SP>>(0)?.p1;
+fn make_protocol1_value<SP: SessionParameters>(
+    args: (&Protocol1SharedData<SP>,),
+) -> Result<Protocol1Message, UnattributableError> {
+    let p1 = args.0.p1;
     Ok(Protocol1Message(p1))
 }
 
-fn make_protocol1_output<SP: SessionParameters>(args: &Args<SP>) -> Result<u64, UnattributableError> {
-    let xs = args.get_map::<Protocol1Message>(0)?;
+fn make_protocol1_output<SP: SessionParameters>(
+    args: (BTreeMap<&SP::Verifier, &Protocol1Message>,),
+) -> Result<u64, UnattributableError> {
+    let xs = args.0;
     Ok(xs.values().map(|message| message.0).sum())
 }
 
@@ -79,12 +83,12 @@ impl<SP: SessionParameters> Protocol<SP> for Protocol1 {
 
         let all_parties = context.build_data();
 
-        let my_x = compute_scalar("my_x", make_protocol1_value, (inputs.shared(),));
+        let my_x = compute_scalar("my_x", (inputs.shared(),), make_protocol1_value);
         let x_broadcasted = message_x_out.send(&my_x, all_parties.ids());
         let x = message_x_in.receive();
         let all_x = collect(&x, all_parties);
 
-        let p1_sum = compute_scalar("p1_sum", make_protocol1_output, (&all_x,)).with_dependency(&x_broadcasted);
+        let p1_sum = compute_scalar("p1_sum", (&all_x,), make_protocol1_output::<SP>).with_dependency(&x_broadcasted);
 
         call_protocol("protocol2", nested_protocol, context.build_data(), (&p1_sum,))
     }

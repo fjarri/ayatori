@@ -33,10 +33,10 @@ fn modpow(x: u64, exp: u64) -> u64 {
 pub struct TestProtocol;
 
 fn gen_secrets<SP: SessionParameters>(
-    rng: &mut SP::Rng,
-    args: &Args<SP>,
+    args: (SP::Rng, &ThresholdGroup<SP::Verifier>),
 ) -> Result<BTreeMap<SP::Verifier, u64>, UnattributableError> {
-    let all_parties = args.get::<ThresholdGroup<SP::Verifier>>(0)?;
+    let mut rng = args.0;
+    let all_parties = args.1;
     let mut secrets = all_parties
         .ids()
         .iter()
@@ -121,8 +121,10 @@ fn verify_evidence<SP: SessionParameters>(
     Ok(EvidenceVerdict::valid())
 }
 
-fn gen_output<SP: SessionParameters>(args: &Args<SP>) -> Result<BTreeMap<SP::Verifier, u64>, UnattributableError> {
-    let xs = args.get_map::<u64>(0)?;
+fn gen_output<SP: SessionParameters>(
+    args: (BTreeMap<&SP::Verifier, &u64>,),
+) -> Result<BTreeMap<SP::Verifier, u64>, UnattributableError> {
+    let xs = args.0;
     Ok(xs.iter().map(|(k, v)| ((*k).clone(), **v)).collect())
 }
 
@@ -142,7 +144,7 @@ impl<SP: SessionParameters> Protocol<SP> for TestProtocol {
 
     fn build(
         context: &BuildContext<SP, Self>,
-        _inputs: ProtocolInputs<SP, Self>,
+        inputs: ProtocolInputs<SP, Self>,
     ) -> Result<Self::OutputNode, RuntimeError> {
         let (message_x_out, message_x_in) = direct_message::<_, u64>("X");
         let (message_y_out, message_y_in) = direct_message::<_, u64>("Y");
@@ -150,7 +152,7 @@ impl<SP: SessionParameters> Protocol<SP> for TestProtocol {
         let all_parties = context.build_data();
 
         let all_parties_const = constant("all_parties", all_parties.clone());
-        let my_x_map = compute_scalar_with_rng("x_map", gen_secrets, (&all_parties_const,)); // {x_i,[]}
+        let my_x_map = compute_scalar("x_map", (inputs.rng(), &all_parties_const), gen_secrets::<SP>); // {x_i,[]}
         let my_x = compute_mapping("x", splay_secrets, (&my_x_map,)); // x_i,[]
         let my_y = compute_mapping_with_rng("y", gen_dh_secret, ()); // y_i,[]
 
@@ -198,7 +200,7 @@ impl<SP: SessionParameters> Protocol<SP> for TestProtocol {
         .with_dependency(send_all(&y_echo_sent, all_parties.ids()))
         .with_dependency(send_all(&c_cap_sent, all_parties.ids()));
 
-        let output = compute_scalar("output", gen_output, (&collect(&x_decrypted, all_parties),))
+        let output = compute_scalar("output", (&collect(&x_decrypted, all_parties),), gen_output::<SP>)
             .with_dependency(&collect(&x_verified, all_parties));
 
         Ok(output)

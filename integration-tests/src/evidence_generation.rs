@@ -1,11 +1,11 @@
-use alloc::collections::BTreeSet;
+use alloc::collections::{BTreeMap, BTreeSet};
 
 use ayatori::protocol_author_api::*;
 
 #[derive(Debug)]
 pub struct TestProtocol;
 
-fn gen_value<SP: SessionParameters>(_args: &Args<SP>) -> Result<u64, UnattributableError> {
+fn gen_value(_args: ()) -> Result<u64, UnattributableError> {
     Ok(1)
 }
 
@@ -23,8 +23,8 @@ fn verify<SP: SessionParameters>(
     }
 }
 
-fn gen_output<SP: SessionParameters>(args: &Args<SP>) -> Result<u64, UnattributableError> {
-    let xs = args.get_map::<u64>(0)?;
+fn gen_output<SP: SessionParameters>(args: (BTreeMap<&SP::Verifier, &u64>,)) -> Result<u64, UnattributableError> {
+    let xs = args.0;
     Ok(xs.values().copied().sum())
 }
 
@@ -49,7 +49,7 @@ impl<SP: SessionParameters> Protocol<SP> for TestProtocol {
         let (message_x_out, message_x_in) = broadcast_message::<_, u64>("x");
 
         let all_parties = context.build_data();
-        let my_x = compute_scalar("my_x", gen_value, ());
+        let my_x = compute_scalar("my_x", (), gen_value);
         let x_broadcasted = message_x_out.send(&my_x, all_parties.ids());
         let x = message_x_in.receive();
         // Note that this dependency ensures that the node will send out its messages
@@ -59,7 +59,7 @@ impl<SP: SessionParameters> Protocol<SP> for TestProtocol {
         let x_correct = compute_mapping_sender_fallible("x_correct", verify, (&x,)).with_dependency(&x_broadcasted);
         let all_x_correct = collect(&x_correct, all_parties);
         let all_x = collect(&x, all_parties);
-        Ok(compute_scalar("output", gen_output, (&all_x,)).with_dependency(&all_x_correct))
+        Ok(compute_scalar("output", (&all_x,), gen_output::<SP>).with_dependency(&all_x_correct))
     }
 }
 
@@ -71,7 +71,6 @@ mod tests {
 
     use ayatori::{
         dev::{BinaryFormat, Replacement, TestSessionParams, TestSigner, run_sessions_sync},
-        protocol_author_api::Args,
         protocol_user_api::*,
         signature::{Keypair, rand_core::SeedableRng},
     };
@@ -116,7 +115,7 @@ mod tests {
             .map(|(idx, signer)| {
                 if idx == 0 {
                     let replacement =
-                        Replacement::<SP>::compute_scalar(&["my_x"], |_orig_value: &u64, _args: &Args<SP>| Ok(2))
+                        Replacement::<SP>::compute_scalar(&["my_x"], |_orig_value: &u64, _args, _context| Ok(2))
                             .unwrap();
                     S::new_with_replacements(&mut rng, session_id.clone(), signer, &(), &party_group, &[&replacement])
                         .unwrap()
