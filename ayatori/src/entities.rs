@@ -12,17 +12,16 @@ pub(crate) use errors::StoredThirdPartyError;
 pub(crate) use function::{
     DeserializeFunction, MappingFunction, ScalarFunction, SenderAttributableMappingFunction,
     SenderAttributableVerificationFunction, SenderAttributableWithRevealMappingFunction, SerializeAndSignBCFunction,
-    SerializeAndSignDMFunction, SimpleMappingFunction, SimpleScalarFunction, ThirdPartyAttributableMappingFunction,
-    ThirdPartyAttributableScalarFunction, ThirdPartyAttributableVerificationFunction, UnattributableMappingFunction,
-    UnattributableMappingFunctionWithRng, UnattributableOptionalScalarFunction, UnattributableScalarFunction,
-    UnattributableScalarFunctionWithRng,
+    SerializeAndSignDMFunction, SimpleMappingFunction, SimpleScalarFunction, TUnattributableScalarFunction,
+    ThirdPartyAttributableMappingFunction, ThirdPartyAttributableScalarFunction,
+    ThirdPartyAttributableVerificationFunction, UnattributableMappingFunction, UnattributableMappingFunctionWithRng,
+    UnattributableOptionalScalarFunction,
 };
 pub(crate) use specific_tags::{
-    CollectedTag, ComputedMappingTag, ComputedScalarTag, LocalSignedBCTag, LocalSignedDMTag, MergedScalarTag,
-    ReceivedTag, RemoteSignedTag, ScalarArgumentTag, SentAllTag, SentBCTag, SentDMTag,
+    CollectedTag, ComputedMappingTag, ComputedScalarTag, ConstantTag, LocalSignedBCTag, LocalSignedDMTag,
+    MergedScalarTag, ReceivedTag, RemoteSignedTag, RngTag, SentAllTag, SentBCTag, SentDMTag,
 };
 pub(crate) use union_tags::{AnyTag, AnyTagRef, MappingTag, MappingTagRef, ScalarTag, ScalarTagRef};
-pub(crate) use value::Value;
 
 pub use args::{Args, DeserializeArgs, OneOrBoth, SerializeArgs};
 pub use errors::{
@@ -34,4 +33,4 @@ pub use message::{Message, MessageId, SignedHash, SignedValue, ValueMetadata, Ve
 pub use party::{PartyGroup, ThresholdGroup};
 pub use session_id::SessionId;
 pub use specific_tags::FullName;
-pub use value::{Erasable, SerdeAdapter, SerializedValue};
+pub use value::{Erasable, SerdeAdapter, SerializedValue, Value};

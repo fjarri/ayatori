@@ -1,12 +1,12 @@
 use super::{
     any_node::AnyNode,
     specific_nodes::{
-        Collect, ComputeMapping, ComputeScalar, DeserializeAndCheck, GeneralizedNode, MergeScalars, Node, NodeId,
-        Receive, ScalarArgument, SendAll, SendBC, SerializeAndSignBC, SerializeAndSignDM,
+        Collect, ComputeMapping, ComputeScalar, Constant, DeserializeAndCheck, GeneralizedNode, MergeScalars, Node,
+        NodeId, Receive, SendAll, SendBC, SerializeAndSignBC, SerializeAndSignDM, SessionRng,
     },
 };
 use crate::{
-    entities::{AnyTagRef, ComputedScalarTag, MappingTagRef, ScalarTagRef, UnionCastError},
+    entities::{AnyTagRef, MappingTagRef, ScalarTagRef, UnionCastError},
     traits::SessionParameters,
 };
 
@@ -107,7 +107,7 @@ define_node_union!(
         /// An input argument to the protocol.
         ///
         /// In the function, needs to be accessed via [`Args::get`].
-        ScalarArgument,
+        Constant,
         /// A result of merged scalars.
         ///
         /// In the function, needs to be accessed via [`Args::get_merged`].
@@ -116,6 +116,8 @@ define_node_union!(
         ///
         /// In the function, needs to be accessed via [`Args::get_map`].
         Collect,
+        /// The session RNG.
+        SessionRng,
     }
 );
 
@@ -131,7 +133,7 @@ define_node_union!(
         /// An input argument to the protocol.
         ///
         /// In the function, needs to be accessed via [`Args::get`].
-        ScalarArgument,
+        Constant,
         /// A result of merged scalars.
         ///
         /// In the function, needs to be accessed via [`Args::get_merged`].
@@ -183,7 +185,7 @@ define_node_union!(
         /// A result of a scalar computation.
         ComputeScalar,
         /// An input argument to the protocol.
-        ScalarArgument,
+        Constant,
     }
 );
 
@@ -194,8 +196,6 @@ define_node_union!(
     {
         /// A result of a scalar computation.
         ComputeScalar,
-        /// An input argument to the protocol.
-        ScalarArgument,
         /// A result of a mapping computation.
         ComputeMapping,
         /// A result of a deserialization.
@@ -206,7 +206,7 @@ define_node_union!(
 define_node_union!(
     /// Possible output nodes of an [`ExecutableGraph`].
     OutputNode
-    &ComputedScalarTag
+    ScalarTagRef<'_>
     {
         /// A result of a scalar computation
         ComputeScalar,

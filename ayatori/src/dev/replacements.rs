@@ -5,10 +5,13 @@ use crate::{
     entities::{
         AnyTag, Args, ComputedMappingTag, ComputedScalarTag, Erasable, FullName, LocalSignedBCTag, LocalSignedDMTag,
         MaybeAttributableError, RuntimeError, SerializeAndSignBCFunction, SerializeAndSignDMFunction, SerializeArgs,
-        SignedValue, SimpleMappingFunction, SimpleScalarFunction, ThirdPartyAttributableMappingFunction,
-        ThirdPartyError, UnattributableError, UnattributableMappingFunction, UnattributableScalarFunction, Value,
+        SignedValue, SimpleMappingFunction, SimpleScalarFunction, TUnattributableScalarFunction,
+        ThirdPartyAttributableMappingFunction, ThirdPartyError, UnattributableError, UnattributableMappingFunction,
+        Value,
     },
-    graph_representation::{AnyNode, ComputeMappingKind, ComputeScalarKind, GeneralizedNode, OutputNode, ShallowClone},
+    graph_representation::{
+        AnyNode, CallContext, ComputeMappingKind, ComputeScalarKind, GeneralizedNode, OutputNode, ShallowClone,
+    },
     traced_error::TraceableResult,
     traits::SessionParameters,
 };
@@ -38,7 +41,7 @@ impl<SP: SessionParameters> Debug for Replacement<SP> {
 #[expect(clippy::type_complexity)]
 enum ReplacementEnum<SP: SessionParameters> {
     ComputeScalar {
-        function: Arc<dyn Fn(Value, &Args<SP>) -> Result<Value, UnattributableError> + Send + Sync>,
+        function: Arc<dyn Fn(Value, &[Value], &CallContext<SP>) -> Result<Value, UnattributableError> + Send + Sync>,
     },
     ComputeMapping {
         function: Arc<dyn Fn(Value, &SP::Verifier, &Args<SP>) -> Result<Value, UnattributableError> + Send + Sync>,
@@ -66,10 +69,12 @@ enum ReplacementEnum<SP: SessionParameters> {
 
 impl<SP: SessionParameters> Replacement<SP> {
     /// Replaces a [`compute_scalar`] node.
+    // TODO: we need typed replacements, with some runtime check that type_id of args match.
+    #[expect(private_bounds)]
     pub fn compute_scalar<F, Ret>(name: &[&str], function: F) -> Result<Self, RuntimeError>
     where
         Ret: Erasable,
-        F: 'static + Send + Sync + Fn(&Ret, &Args<SP>) -> Result<Ret, UnattributableError>,
+        F: 'static + Send + Sync + Fn(&Ret, &[Value], &CallContext<SP>) -> Result<Ret, UnattributableError>,
     {
         let tag = ComputedScalarTag::new_with_full_name(
             FullName::new_with_prefix(name)
@@ -78,11 +83,11 @@ impl<SP: SessionParameters> Replacement<SP> {
         Ok(Self {
             tag: tag.clone().into(),
             kind: ReplacementEnum::ComputeScalar {
-                function: Arc::new(move |value, args| {
+                function: Arc::new(move |value, args, context| {
                     let typed_value = value
                         .downcast_ref::<Ret>()
                         .or_with_context(|| format!("Failed to downcast the result of the node `{tag}`"))?;
-                    let typed_result = function(typed_value, args)?;
+                    let typed_result = function(typed_value, args, context)?;
                     Ok(Value::new(typed_result))
                 }),
             },
@@ -214,16 +219,16 @@ impl<SP: SessionParameters> Replacement<SP> {
                 },
             ) => {
                 let new_kind = if let ComputeScalarKind::Simple { function } = &node.as_ref().kind
-                    && let SimpleScalarFunction::Unattributable(orig_function) = function
+                    && let SimpleScalarFunction::TUnattributable(orig_function) = function
                 {
                     let orig_function = orig_function.clone();
                     let replacement_function = replacement_function.clone();
                     let new_function =
-                        SimpleScalarFunction::Unattributable(UnattributableScalarFunction::new_with_name(
+                        SimpleScalarFunction::TUnattributable(TUnattributableScalarFunction::new_with_name(
                             format!("[modified] {orig_function}"),
-                            move |args| {
-                                let orig_value = orig_function.call(args)?;
-                                replacement_function(orig_value, args)
+                            move |args, context| {
+                                let orig_value = orig_function.call(args, context)?;
+                                replacement_function(orig_value, args, context)
                             },
                         ));
                     ComputeScalarKind::Simple { function: new_function }

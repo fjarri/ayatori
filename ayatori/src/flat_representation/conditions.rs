@@ -33,7 +33,7 @@ pub(crate) enum ScalarCondition {
 impl ScalarCondition {
     pub fn from_compute_scalar<SP: SessionParameters>(node: &ComputeScalar<SP>) -> Self {
         let mut all_of = BTreeSet::new();
-        for arg in node.args.values() {
+        for arg in &node.args {
             all_of.insert(arg.store_in().to_owned());
         }
         Self::And(all_of)
@@ -58,7 +58,7 @@ impl ScalarCondition {
 
     pub fn from_compute_mapping<SP: SessionParameters>(node: &ComputeMapping<SP>) -> Self {
         let mut all_of = BTreeSet::new();
-        for arg in node.args.values() {
+        for arg in &node.args {
             if let AnyTagRef::Scalar(tag) = arg.store_in() {
                 all_of.insert(tag.to_owned());
             }
@@ -66,7 +66,7 @@ impl ScalarCondition {
         match &node.kind {
             ComputeMappingKind::Simple { .. } | ComputeMappingKind::ThirdPartyAttributable { .. } => {}
             ComputeMappingKind::WithReveal { verification_args, .. } => {
-                for arg in verification_args.values() {
+                for arg in verification_args {
                     if let AnyTagRef::Scalar(tag) = arg.store_in() {
                         all_of.insert(tag.to_owned());
                     }
@@ -122,7 +122,7 @@ pub(crate) struct ElementCondition {
 impl ElementCondition {
     pub fn from_compute_mapping<SP: SessionParameters>(node: &ComputeMapping<SP>) -> Self {
         let mut all_of = BTreeSet::new();
-        for arg in node.args.values() {
+        for arg in &node.args {
             if let AnyTagRef::Mapping(tag) = arg.store_in() {
                 all_of.insert(tag.to_owned());
             }
@@ -130,7 +130,7 @@ impl ElementCondition {
         match &node.kind {
             ComputeMappingKind::Simple { .. } | ComputeMappingKind::ThirdPartyAttributable { .. } => {}
             ComputeMappingKind::WithReveal { verification_args, .. } => {
-                for arg in verification_args.values() {
+                for arg in verification_args {
                     if let AnyTagRef::Mapping(tag) = arg.store_in() {
                         all_of.insert(tag.to_owned());
                     }

@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 use super::{
     errors::UnionCastError,
     specific_tags::{
-        CollectedTag, ComputedMappingTag, ComputedScalarTag, LocalSignedBCTag, LocalSignedDMTag, MergedScalarTag,
-        ReceivedTag, RemoteSignedTag, ScalarArgumentTag, SentAllTag, SentBCTag, SentDMTag,
+        CollectedTag, ComputedMappingTag, ComputedScalarTag, ConstantTag, LocalSignedBCTag, LocalSignedDMTag,
+        MergedScalarTag, ReceivedTag, RemoteSignedTag, RngTag, SentAllTag, SentBCTag, SentDMTag,
     },
 };
 
@@ -73,7 +73,8 @@ define_tag_union!(
         LocalSigned(LocalSignedBCTag),
         Sent(SentBCTag),
         Merged(MergedScalarTag),
-        Argument(ScalarArgumentTag),
+        Constant(ConstantTag),
+        Rng(RngTag),
         Collected(CollectedTag),
         SentAll(SentAllTag),
     }

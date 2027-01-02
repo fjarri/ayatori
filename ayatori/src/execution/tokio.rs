@@ -15,7 +15,7 @@ use super::{
 use crate::{
     entities::RuntimeError,
     traced_error::TraceableResult,
-    traits::{ExecutableProtocol, SessionParameters},
+    traits::{Protocol, SessionParameters},
 };
 
 /// Executes the session waiting for the messages from the `rx` channel
@@ -31,7 +31,7 @@ where
     SP: SessionParameters,
     SP::Signer: Sync,
     SP::Rng: Send,
-    P: ExecutableProtocol<SP>,
+    P: Protocol<SP>,
     C: SessionRunnerConfiguration<SP>,
 {
     let mut cached_update = None;
@@ -150,7 +150,7 @@ where
     SP: SessionParameters,
     SP::Signer: Send + Sync,
     SP::Rng: SeedableRng + Send,
-    P: ExecutableProtocol<SP>,
+    P: Protocol<SP>,
     C: SessionRunnerConfiguration<SP>,
 {
     loop {
@@ -232,7 +232,7 @@ where
     SP: SessionParameters,
     SP::Signer: Send + Sync,
     SP::Rng: SeedableRng + Send,
-    P: ExecutableProtocol<SP>,
+    P: Protocol<SP>,
     C: SessionRunnerConfiguration<SP>,
 {
     let mut tasks = TaskScope::new();

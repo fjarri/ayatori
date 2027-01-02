@@ -1,60 +1,44 @@
-use alloc::collections::BTreeSet;
+use alloc::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
 use ayatori::protocol_author_api::*;
 
-#[derive(Debug)]
-struct Protocol2;
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Protocol2Message(u64);
 
-fn make_protocol2_value<SP: SessionParameters>(args: &Args<SP>) -> Result<Protocol2Message, UnattributableError> {
-    let p2 = args.get::<u64>("p2")?;
-    Ok(Protocol2Message(*p2))
+fn make_protocol2_value(p2: (&u64,)) -> Result<Protocol2Message, UnattributableError> {
+    Ok(Protocol2Message(*p2.0))
 }
 
-fn make_protocol2_output<SP: SessionParameters>(args: &Args<SP>) -> Result<u64, UnattributableError> {
-    let xs = args.get_map::<Protocol2Message>("x")?;
-    Ok(xs.values().map(|message| message.0).sum())
+fn make_protocol2_output<SP: SessionParameters>(
+    xs: (BTreeMap<&SP::Verifier, &Protocol2Message>,),
+) -> Result<u64, UnattributableError> {
+    Ok(xs.0.values().map(|message| message.0).sum())
 }
 
-impl<SP: SessionParameters> ComposableProtocol<SP> for Protocol2 {
-    type OutputNode = Node<ComputeScalar<SP>>;
-    type BuildData = ThresholdGroup<SP::Verifier>;
+fn nested_protocol<SP: SessionParameters>(
+    build_data: &ThresholdGroup<SP::Verifier>,
+    input: (&TComputeScalar<SP, u64>,),
+) -> Result<TComputeScalar<SP, u64>, RuntimeError> {
+    let (message_x_out, message_x_in) = broadcast_message::<_, Protocol2Message>("x");
 
-    fn signature() -> ProtocolSignature {
-        ProtocolSignature::new().input("p2")
-    }
+    let all_parties = build_data;
+    let (p2,) = input;
 
-    fn build(
-        _party_build_data: &PartyBuildData<SP>,
-        build_data: &Self::BuildData,
-        inputs: ArgNodes<SP>,
-    ) -> Result<Self::OutputNode, RuntimeError> {
-        let (message_x_out, message_x_in) = broadcast_message::<_, Protocol2Message>("x");
-
-        let all_parties = build_data;
-        let p2 = inputs.get("p2")?;
-
-        let my_x = compute_scalar("my_x", make_protocol2_value, &[("p2", p2.into())]);
-        let x_broadcasted = message_x_out.send(&my_x, all_parties.ids());
-        let x = message_x_in.receive();
-        let all_x = collect(&x, all_parties).with_dependency(&x_broadcasted);
-
-        Ok(compute_scalar(
-            "output",
-            make_protocol2_output,
-            &[("x", (&all_x).into())],
-        ))
-    }
+    // TODO: is it possible to elide `<SP>` here?
+    let my_x = compute_scalar("my_x", (p2,), make_protocol2_value);
+    let x_broadcasted = message_x_out.send(&my_x, all_parties.ids());
+    let x = message_x_in.receive();
+    let all_x = collect(&x, all_parties);
+    let output = compute_scalar("output", (&all_x,), make_protocol2_output::<SP>).with_dependency(&x_broadcasted);
+    Ok(output)
 }
 
 #[derive(Debug)]
 pub struct Protocol1;
 
-#[derive(Debug, Clone)]
+#[derive_where::derive_where(Debug, Clone)]
 pub struct Protocol1SharedData<SP: SessionParameters> {
     p1: u64,
     party_group: ThresholdGroup<SP::Verifier>,
@@ -63,28 +47,25 @@ pub struct Protocol1SharedData<SP: SessionParameters> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Protocol1Message(u64);
 
-fn make_protocol1_value<SP: SessionParameters>(args: &Args<SP>) -> Result<Protocol1Message, UnattributableError> {
-    let p1 = args.get::<u64>("p1")?;
-    Ok(Protocol1Message(*p1))
+fn make_protocol1_value<SP: SessionParameters>(
+    args: (&Protocol1SharedData<SP>,),
+) -> Result<Protocol1Message, UnattributableError> {
+    let p1 = args.0.p1;
+    Ok(Protocol1Message(p1))
 }
 
-fn make_protocol1_output<SP: SessionParameters>(args: &Args<SP>) -> Result<u64, UnattributableError> {
-    let xs = args.get_map::<Protocol1Message>("x")?;
+fn make_protocol1_output<SP: SessionParameters>(
+    args: (BTreeMap<&SP::Verifier, &Protocol1Message>,),
+) -> Result<u64, UnattributableError> {
+    let xs = args.0;
     Ok(xs.values().map(|message| message.0).sum())
 }
 
-impl<SP: SessionParameters> ExecutableProtocol<SP> for Protocol1 {
+impl<SP: SessionParameters> Protocol<SP> for Protocol1 {
     type PrivateData = ();
     type SharedData = Protocol1SharedData<SP>;
-    type Output = u64;
-
-    fn make_private_inputs(_private_data: &Self::PrivateData) -> PrivateInputs {
-        PrivateInputs::new()
-    }
-
-    fn make_public_inputs(shared_data: &Self::SharedData) -> PublicInputs {
-        PublicInputs::new().input("p1", shared_data.p1)
-    }
+    type BuildData = ThresholdGroup<SP::Verifier>;
+    type OutputNode = TComputeScalar<SP, u64>;
 
     fn make_build_data(shared_data: &Self::SharedData) -> Self::BuildData {
         shared_data.party_group.clone()
@@ -93,35 +74,23 @@ impl<SP: SessionParameters> ExecutableProtocol<SP> for Protocol1 {
     fn all_participants(shared_data: &Self::SharedData) -> BTreeSet<SP::Verifier> {
         shared_data.party_group.ids().clone()
     }
-}
-
-impl<SP: SessionParameters> ComposableProtocol<SP> for Protocol1 {
-    type OutputNode = Node<ComputeScalar<SP>>;
-    type BuildData = ThresholdGroup<SP::Verifier>;
-
-    fn signature() -> ProtocolSignature {
-        ProtocolSignature::new().input("p1")
-    }
 
     fn build(
-        party_build_data: &PartyBuildData<SP>,
-        build_data: &Self::BuildData,
-        inputs: ArgNodes<SP>,
+        context: &BuildContext<SP, Self>,
+        inputs: ProtocolInputs<SP, Self>,
     ) -> Result<Self::OutputNode, RuntimeError> {
         let (message_x_out, message_x_in) = broadcast_message::<_, Protocol1Message>("x");
 
-        let all_parties = build_data;
-        let p1 = inputs.get("p1")?;
+        let all_parties = context.build_data();
 
-        let my_x = compute_scalar("my_x", make_protocol1_value, &[("p1", p1.into())]);
+        let my_x = compute_scalar("my_x", (inputs.shared(),), make_protocol1_value);
         let x_broadcasted = message_x_out.send(&my_x, all_parties.ids());
         let x = message_x_in.receive();
-        let all_x = collect(&x, all_parties).with_dependency(&x_broadcasted);
+        let all_x = collect(&x, all_parties);
 
-        let p1_sum = compute_scalar("p1_sum", make_protocol1_output, &[("x", (&all_x).into())]);
+        let p1_sum = compute_scalar("p1_sum", (&all_x,), make_protocol1_output::<SP>).with_dependency(&x_broadcasted);
 
-        let args = ProtocolArgs::new().input("p2", &p1_sum);
-        call_protocol::<SP, Protocol2>("protocol2", party_build_data, build_data, args)
+        call_protocol("protocol2", nested_protocol, context.build_data(), (&p1_sum,))
     }
 }
 
@@ -155,6 +124,7 @@ mod tests {
             .into_iter()
             .map(|signer| {
                 Session::<TestSessionParams<BinaryFormat, ChaCha8Rng>, Protocol1>::new(
+                    &mut rng,
                     session_id.clone(),
                     signer,
                     &(),

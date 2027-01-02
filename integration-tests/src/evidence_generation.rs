@@ -1,11 +1,11 @@
-use alloc::collections::BTreeSet;
+use alloc::collections::{BTreeMap, BTreeSet};
 
 use ayatori::protocol_author_api::*;
 
 #[derive(Debug)]
 pub struct TestProtocol;
 
-fn gen_value<SP: SessionParameters>(_args: &Args<SP>) -> Result<u64, UnattributableError> {
+fn gen_value(_args: ()) -> Result<u64, UnattributableError> {
     Ok(1)
 }
 
@@ -13,7 +13,7 @@ fn verify<SP: SessionParameters>(
     id: &SP::Verifier,
     args: &Args<SP>,
 ) -> Result<(), MaybeAttributableError<SenderError>> {
-    let x = args.get::<u64>("x")?;
+    let x = args.get::<u64>(0)?;
     // TODO (#9): since we're sending a message to ourself too, we need to account for that.
     // When short-circuiting is implemented, this function won't be called at all if `id == args.my_id()`.
     if id == args.my_id() || *x == 1 {
@@ -23,23 +23,16 @@ fn verify<SP: SessionParameters>(
     }
 }
 
-fn gen_output<SP: SessionParameters>(args: &Args<SP>) -> Result<u64, UnattributableError> {
-    let xs = args.get_map::<u64>("x")?;
+fn gen_output<SP: SessionParameters>(args: (BTreeMap<&SP::Verifier, &u64>,)) -> Result<u64, UnattributableError> {
+    let xs = args.0;
     Ok(xs.values().copied().sum())
 }
 
-impl<SP: SessionParameters> ExecutableProtocol<SP> for TestProtocol {
+impl<SP: SessionParameters> Protocol<SP> for TestProtocol {
     type PrivateData = ();
     type SharedData = ThresholdGroup<SP::Verifier>;
-    type Output = u64;
-
-    fn make_private_inputs(_private_data: &Self::PrivateData) -> PrivateInputs {
-        PrivateInputs::new()
-    }
-
-    fn make_public_inputs(_shared_data: &Self::SharedData) -> PublicInputs {
-        PublicInputs::new()
-    }
+    type BuildData = ThresholdGroup<SP::Verifier>;
+    type OutputNode = TComputeScalar<SP, u64>;
 
     fn make_build_data(shared_data: &Self::SharedData) -> Self::BuildData {
         shared_data.clone()
@@ -48,36 +41,25 @@ impl<SP: SessionParameters> ExecutableProtocol<SP> for TestProtocol {
     fn all_participants(shared_data: &Self::SharedData) -> BTreeSet<SP::Verifier> {
         shared_data.ids().clone()
     }
-}
-
-impl<SP: SessionParameters> ComposableProtocol<SP> for TestProtocol {
-    type OutputNode = Node<ComputeScalar<SP>>;
-    type BuildData = ThresholdGroup<SP::Verifier>;
-
-    fn signature() -> ProtocolSignature {
-        ProtocolSignature::new()
-    }
 
     fn build(
-        _party_build_data: &PartyBuildData<SP>,
-        build_data: &Self::BuildData,
-        _inputs: ArgNodes<SP>,
+        context: &BuildContext<SP, Self>,
+        _inputs: ProtocolInputs<SP, Self>,
     ) -> Result<Self::OutputNode, RuntimeError> {
         let (message_x_out, message_x_in) = broadcast_message::<_, u64>("x");
 
-        let all_parties = build_data;
-        let my_x = compute_scalar("my_x", gen_value, &[]);
+        let all_parties = context.build_data();
+        let my_x = compute_scalar("my_x", (), gen_value);
         let x_broadcasted = message_x_out.send(&my_x, all_parties.ids());
         let x = message_x_in.receive();
         // Note that this dependency ensures that the node will send out its messages
         // before checking correctness of incoming values.
         // This means that in the test where we make one node send out incorrect values,
         // it will be able to correctly finish while the others won't.
-        let x_correct =
-            compute_mapping_sender_fallible("x_correct", verify, &[("x", (&x).into())]).with_dependency(&x_broadcasted);
+        let x_correct = compute_mapping_sender_fallible("x_correct", verify, (&x,)).with_dependency(&x_broadcasted);
         let all_x_correct = collect(&x_correct, all_parties);
         let all_x = collect(&x, all_parties);
-        Ok(compute_scalar("output", gen_output, &[("x", (&all_x).into())]).with_dependency(&all_x_correct))
+        Ok(compute_scalar("output", (&all_x,), gen_output::<SP>).with_dependency(&all_x_correct))
     }
 }
 
@@ -89,7 +71,6 @@ mod tests {
 
     use ayatori::{
         dev::{BinaryFormat, Replacement, TestSessionParams, TestSigner, run_sessions_sync},
-        protocol_author_api::Args,
         protocol_user_api::*,
         signature::{Keypair, rand_core::SeedableRng},
     };
@@ -110,7 +91,7 @@ mod tests {
 
         let sessions = signers
             .into_iter()
-            .map(|signer| S::new(session_id.clone(), signer, &(), &party_group).unwrap())
+            .map(|signer| S::new(&mut rng, session_id.clone(), signer, &(), &party_group).unwrap())
             .collect::<Vec<_>>();
         let results = run_sessions_sync(&mut rng, sessions).unwrap();
 
@@ -134,11 +115,12 @@ mod tests {
             .map(|(idx, signer)| {
                 if idx == 0 {
                     let replacement =
-                        Replacement::<SP>::compute_scalar(&["my_x"], |_orig_value: &u64, _args: &Args<SP>| Ok(2))
+                        Replacement::<SP>::compute_scalar(&["my_x"], |_orig_value: &u64, _args, _context| Ok(2))
                             .unwrap();
-                    S::new_with_replacements(session_id.clone(), signer, &(), &party_group, &[&replacement]).unwrap()
+                    S::new_with_replacements(&mut rng, session_id.clone(), signer, &(), &party_group, &[&replacement])
+                        .unwrap()
                 } else {
-                    S::new(session_id.clone(), signer, &(), &party_group).unwrap()
+                    S::new(&mut rng, session_id.clone(), signer, &(), &party_group).unwrap()
                 }
             })
             .collect::<Vec<_>>();

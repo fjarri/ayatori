@@ -3,7 +3,6 @@ use alloc::{
     format,
     vec::Vec,
 };
-use core::marker::PhantomData;
 
 use serde::{Deserialize, Serialize};
 
@@ -25,17 +24,17 @@ struct ValueMessage<SP: SessionParameters> {
 struct EchoMessage<SP: SessionParameters>(SignedValue<SP>);
 
 fn make_shards<SP: SessionParameters, T: Erasable + Serialize>(
-    args: &Args<SP>,
+    args: (&T, &usize, &BTreeSet<SP::Verifier>),
 ) -> Result<(Scheme, FullShardSet), UnattributableError> {
-    let value = args.get::<T>("value")?;
-    let threshold = args.get::<usize>("threshold")?;
-    let receivers = args.get::<BTreeSet<SP::Verifier>>("receivers")?;
+    let (value, threshold, receivers) = args;
     let (scheme, shards) = sharding::new_set::<SP::WireFormat, _>(value, receivers.len(), *threshold)?;
     Ok((scheme, shards))
 }
 
-fn make_merkle_tree<SP: SessionParameters>(args: &Args<SP>) -> Result<MerkleTree<SP::Digest>, UnattributableError> {
-    let scheme_and_shards = args.get::<(Scheme, FullShardSet)>("scheme_and_shards")?;
+fn make_merkle_tree<SP: SessionParameters>(
+    args: (&(Scheme, FullShardSet),),
+) -> Result<MerkleTree<SP::Digest>, UnattributableError> {
+    let scheme_and_shards = args.0;
     let tree = MerkleTree::new(scheme_and_shards.1.as_numbered_shards())?;
     Ok(tree)
 }
@@ -44,9 +43,9 @@ fn make_value_message<SP: SessionParameters>(
     id: &SP::Verifier,
     args: &Args<SP>,
 ) -> Result<ValueMessage<SP>, UnattributableError> {
-    let (scheme, shards) = args.get::<(Scheme, FullShardSet)>("scheme_and_shards")?;
-    let merkle_tree = args.get::<MerkleTree<SP::Digest>>("merkle_tree")?;
-    let receivers_to_indices = args.get::<BTreeMap<SP::Verifier, usize>>("receivers_to_indices")?;
+    let (scheme, shards) = args.get::<(Scheme, FullShardSet)>(0)?;
+    let merkle_tree = args.get::<MerkleTree<SP::Digest>>(1)?;
+    let receivers_to_indices = args.get::<BTreeMap<SP::Verifier, usize>>(2)?;
 
     let idx = receivers_to_indices
         .get(id)
@@ -65,9 +64,10 @@ fn make_value_message<SP: SessionParameters>(
     })
 }
 
-fn make_echo<SP: SessionParameters>(args: &Args<SP>) -> Result<EchoMessage<SP>, UnattributableError> {
-    let message_map = args.get_map::<VerifiedValue<SP>>("value_signed")?;
-    let sender = args.get::<SP::Verifier>("sender")?;
+fn make_echo<SP: SessionParameters>(
+    args: (&SP::Verifier, BTreeMap<&SP::Verifier, &VerifiedValue<SP>>),
+) -> Result<EchoMessage<SP>, UnattributableError> {
+    let (sender, message_map) = args;
     let message = message_map.get(sender).ok_or_else(|| {
         RuntimeError::new(format!(
             "Sender {sender:?} is expected to be present in received messages map"
@@ -78,9 +78,9 @@ fn make_echo<SP: SessionParameters>(args: &Args<SP>) -> Result<EchoMessage<SP>, 
 }
 
 fn make_receivers_to_indices<SP: SessionParameters>(
-    args: &Args<SP>,
+    args: (&BTreeSet<SP::Verifier>,),
 ) -> Result<BTreeMap<SP::Verifier, usize>, UnattributableError> {
-    let receivers = args.get::<BTreeSet<SP::Verifier>>("receivers")?;
+    let receivers = args.0;
     let receivers_to_indices = receivers
         .iter()
         .enumerate()
@@ -95,10 +95,14 @@ struct OriginalMessage<SP: SessionParameters> {
     value_message: ValueMessage<SP>,
 }
 
-fn make_original_message<SP: SessionParameters>(args: &Args<SP>) -> Result<OriginalMessage<SP>, UnattributableError> {
-    let signed_value_map = args.get_map::<VerifiedValue<SP>>("value_signed")?;
-    let message_map = args.get_map::<ValueMessage<SP>>("value")?;
-    let sender = args.get::<SP::Verifier>("sender")?;
+fn make_original_message<SP: SessionParameters>(
+    args: (
+        &SP::Verifier,
+        BTreeMap<&SP::Verifier, &VerifiedValue<SP>>,
+        BTreeMap<&SP::Verifier, &ValueMessage<SP>>,
+    ),
+) -> Result<OriginalMessage<SP>, UnattributableError> {
+    let (sender, signed_value_map, message_map) = args;
 
     let signed_value = signed_value_map.get(sender).ok_or_else(|| {
         RuntimeError::new(format!(
@@ -127,8 +131,8 @@ fn check_echo<SP: SessionParameters>(
     _id: &SP::Verifier,
     args: &Args<SP>,
 ) -> Result<CheckedEchoMessage<SP>, MaybeAttributableError<SenderError>> {
-    let sender = args.get::<SP::Verifier>("sender")?;
-    let echo = args.get::<EchoMessage<SP>>("echo")?;
+    let sender = args.get::<SP::Verifier>(0)?;
+    let echo = args.get::<EchoMessage<SP>>(1)?;
 
     if args.session_id() != echo.0.metadata().session_id() {
         return Err(SenderError::new("echo session ID is incorrect").into());
@@ -161,10 +165,10 @@ fn process_echo<SP: SessionParameters>(
     _id: &SP::Verifier,
     args: &Args<SP>,
 ) -> Result<ProcessedEchoMessage<SP>, MaybeAttributableError<ThirdPartyError<SP>>> {
-    let sender = args.get::<SP::Verifier>("sender")?;
-    let original_message = args.get::<OriginalMessage<SP>>("original_message")?;
-    let echo = args.get::<CheckedEchoMessage<SP>>("echo")?;
-    let receivers_to_indices = args.get::<BTreeMap<SP::Verifier, usize>>("receivers_to_indices")?;
+    let sender = args.get::<SP::Verifier>(0)?;
+    let original_message = args.get::<OriginalMessage<SP>>(1)?;
+    let echo = args.get::<CheckedEchoMessage<SP>>(2)?;
+    let receivers_to_indices = args.get::<BTreeMap<SP::Verifier, usize>>(3)?;
 
     let error_package = (original_message.signed_value.clone(), echo.signed_value.clone());
 
@@ -219,9 +223,9 @@ struct AssemblyError<SP: SessionParameters> {
 fn interpolate_and_check_root<SP: SessionParameters>(
     args: &Args<SP>,
 ) -> Result<(), MaybeAttributableError<ThirdPartyError<SP>>> {
-    let sender = args.get::<SP::Verifier>("sender")?;
-    let original_message = args.get::<OriginalMessage<SP>>("original_message")?;
-    let echoed_messages = args.get_map::<ProcessedEchoMessage<SP>>("processed_echos")?;
+    let sender = args.get::<SP::Verifier>(1)?;
+    let original_message = args.get::<OriginalMessage<SP>>(2)?;
+    let echoed_messages = args.get_map::<ProcessedEchoMessage<SP>>(0)?;
 
     let error_package = AssemblyError {
         original_message: original_message.signed_value.clone(),
@@ -264,10 +268,9 @@ fn verify_interpolate_and_check_root_error<SP: SessionParameters>(
 }
 
 fn finalize<SP: SessionParameters, T: Erasable + for<'de> Deserialize<'de>>(
-    args: &Args<SP>,
+    args: (BTreeMap<&SP::Verifier, &ProcessedEchoMessage<SP>>, &OriginalMessage<SP>),
 ) -> Result<Option<T>, UnattributableError> {
-    let original_message = args.get::<OriginalMessage<SP>>("original_message")?;
-    let processed_echos = args.get_map::<ProcessedEchoMessage<SP>>("processed_echos")?;
+    let (processed_echos, original_message) = args;
     let value = sharding::assemble::<SP::WireFormat, T>(
         original_message.value_message.scheme,
         processed_echos.values().map(|echo| &echo.value_message.shard),
@@ -278,7 +281,8 @@ fn finalize<SP: SessionParameters, T: Erasable + for<'de> Deserialize<'de>>(
 /// Build data for the RBC protocol
 #[derive_where::derive_where(Debug, Clone)]
 pub struct BuildData<SP: SessionParameters> {
-    sender: SP::Verifier,
+    my_id: SP::Verifier,
+    sender: Option<SP::Verifier>, // `None` is `sender == my_id`
     receivers: BTreeSet<SP::Verifier>,
     max_faulty_parties: usize,
 }
@@ -289,8 +293,9 @@ impl<SP: SessionParameters> BuildData<SP> {
     /// `sender` must be a member of `all_parties`.
     /// `max_faulty_parties` should be such that `max_faulty_parties * 2 + 1 <= len(all_parties)`
     pub fn new(
+        my_id: &SP::Verifier,
         receivers: &BTreeSet<SP::Verifier>,
-        sender: &SP::Verifier,
+        sender: Option<&SP::Verifier>,
         max_faulty_parties: usize,
     ) -> Result<Self, RuntimeError> {
         if receivers.len()
@@ -304,211 +309,158 @@ impl<SP: SessionParameters> BuildData<SP> {
         }
 
         Ok(Self {
-            sender: sender.clone(),
+            my_id: my_id.clone(),
+            sender: sender.cloned(),
             receivers: receivers.clone(),
             max_faulty_parties,
         })
     }
-
-    #[cfg(test)]
-    pub(crate) fn all_parties(&self) -> BTreeSet<SP::Verifier> {
-        let mut result = self.receivers.clone();
-        result.insert(self.sender.clone());
-        result
-    }
 }
 
-/// Reliable threshold broadcast protocol.
-#[derive(Debug, Clone, Copy)]
-pub struct ReliableBroadcast<T>(PhantomData<fn() -> T>);
-
-impl<SP, T> ComposableProtocol<SP> for ReliableBroadcast<T>
+/// Reliable threshold broadcast subprotocol - sender entry point.
+pub fn rbc_sender<SP, T>(build_data: &BuildData<SP>, inputs: (&TComputeScalar<SP, T>,)) -> TComputeScalar<SP, Option<T>>
 where
     SP: SessionParameters,
     T: Erasable + Serialize + for<'de> Deserialize<'de>,
 {
-    type BuildData = BuildData<SP>;
-    type OutputNode = Node<ComputeScalar<SP>>;
+    rbc(build_data, Some(inputs.0))
+}
 
-    fn signature() -> ProtocolSignature {
-        ProtocolSignature::new().input("to_broadcast")
-    }
+/// Reliable threshold broadcast subprotocol - receiver entry point.
+pub fn rbc_receiver<SP, T>(build_data: &BuildData<SP>, _inputs: ()) -> TComputeScalar<SP, Option<T>>
+where
+    SP: SessionParameters,
+    T: Erasable + Serialize + for<'de> Deserialize<'de>,
+{
+    rbc(build_data, None)
+}
 
-    fn build(
-        party_build_data: &PartyBuildData<SP>,
-        build_data: &Self::BuildData,
-        inputs: ArgNodes<SP>,
-    ) -> Result<Self::OutputNode, RuntimeError> {
-        let is_sender = &build_data.sender == party_build_data.id();
-        let is_receiver = build_data.receivers.contains(party_build_data.id());
+fn rbc<SP, T>(build_data: &BuildData<SP>, to_broadcast: Option<&TComputeScalar<SP, T>>) -> TComputeScalar<SP, Option<T>>
+where
+    SP: SessionParameters,
+    T: Erasable + Serialize + for<'de> Deserialize<'de>,
+{
+    let is_receiver = build_data.receivers.contains(&build_data.my_id);
 
-        let (message_value_out, message_value_in) = direct_message::<_, ValueMessage<SP>>("value");
-        let (message_echo_out, message_echo_in) = broadcast_message::<_, EchoMessage<SP>>("echo");
-        let (message_ready_out, message_ready_in) = broadcast_message::<_, ()>("ready");
+    let (message_value_out, message_value_in) = direct_message::<_, ValueMessage<SP>>("value");
+    let (message_echo_out, message_echo_in) = broadcast_message::<_, EchoMessage<SP>>("echo");
+    let (message_ready_out, message_ready_in) = broadcast_message::<_, ()>("ready");
 
-        let to_broadcast = inputs.get("to_broadcast")?;
+    let n = build_data.receivers.len();
+    let f = build_data.max_faulty_parties;
 
-        let n = build_data.receivers.len();
-        let f = build_data.max_faulty_parties;
+    let no_overflow = "no overflow as enforced by BuildData::new()";
+    let echos_to_finalize = n.checked_sub(f.checked_mul(2).expect(no_overflow)).expect(no_overflow);
+    let echos_to_check_root = n.checked_sub(f).expect(no_overflow);
+    let readies_to_send_ready = f.checked_add(1).expect(no_overflow);
+    let readies_to_finalize = f.checked_mul(2).expect(no_overflow).checked_add(1).expect(no_overflow);
 
-        let no_overflow = "no overflow as enforced by BuildData::new()";
-        let echos_to_finalize = n.checked_sub(f.checked_mul(2).expect(no_overflow)).expect(no_overflow);
-        let echos_to_check_root = n.checked_sub(f).expect(no_overflow);
-        let readies_to_send_ready = f.checked_add(1).expect(no_overflow);
-        let readies_to_finalize = f.checked_mul(2).expect(no_overflow).checked_add(1).expect(no_overflow);
+    let receivers = constant("receivers", build_data.receivers.clone());
+    let receivers_to_indices = compute_scalar("receivers_to_indices", (&receivers,), make_receivers_to_indices::<SP>);
 
-        let receivers = constant("receivers", build_data.receivers.clone());
-        let receivers_to_indices = compute_scalar(
-            "receivers_to_indices",
-            make_receivers_to_indices,
-            &[("receivers", (&receivers).into())],
+    #[expect(clippy::option_if_let_else)]
+    let all_shards_sent = if let Some(to_broadcast) = to_broadcast {
+        let threshold = constant("threshold", echos_to_finalize);
+        let scheme_and_shards = compute_scalar(
+            "scheme_and_shards",
+            (to_broadcast, &threshold, &receivers),
+            make_shards::<SP, T>,
+        );
+        let merkle_tree = compute_scalar("merkle_tree", (&scheme_and_shards,), make_merkle_tree::<SP>);
+
+        let value_messages = compute_mapping(
+            "value_messages",
+            make_value_message,
+            (&scheme_and_shards, &merkle_tree, &receivers_to_indices),
         );
 
-        let all_shards_sent = if is_sender {
-            let threshold = constant("threshold", echos_to_finalize);
-            let scheme_and_shards = compute_scalar(
-                "scheme_and_shards",
-                make_shards::<SP, T>,
-                &[
-                    ("value", (to_broadcast).into()),
-                    ("threshold", (&threshold).into()),
-                    ("receivers", (&receivers).into()),
-                ],
-            );
-            let merkle_tree = compute_scalar(
-                "merkle_tree",
-                make_merkle_tree,
-                &[("scheme_and_shards", (&scheme_and_shards).into())],
-            );
+        let shards_sent = message_value_out.send(&value_messages);
+        Dependency::from(&send_all(&shards_sent, &build_data.receivers))
+    } else {
+        // TODO: have a `Dependency::None` for these cases?
+        Dependency::from(&constant("empty_dependency", ()))
+    };
 
-            let value_messages = compute_mapping(
-                "value_messages",
-                make_value_message,
-                &[
-                    ("scheme_and_shards", (&scheme_and_shards).into()),
-                    ("merkle_tree", (&merkle_tree).into()),
-                    ("receivers_to_indices", (&receivers_to_indices).into()),
-                ],
-            );
+    let sender = build_data.sender.clone().unwrap_or_else(|| build_data.my_id.clone());
 
-            let shards_sent = message_value_out.send(&value_messages);
-            Dependency::from(&send_all(&shards_sent, &build_data.receivers))
-        } else {
-            Dependency::from(&constant("empty_dependency", ()))
-        };
+    if is_receiver {
+        let (value_signed, value_deserialized) = message_value_in.receive_split();
 
-        if is_receiver {
-            let (value_signed, value_deserialized) = message_value_in.receive_split();
+        let sender_node = constant("sender", sender.clone());
 
-            let sender = constant("sender", build_data.sender.clone());
+        let sender_party = ThresholdGroup::new(&BTreeSet::from([sender]));
+        let value_signed_scalar = collect(&value_signed, &sender_party);
+        let value_deserialized_scalar = collect(&value_deserialized, &sender_party);
 
-            let sender_party = ThresholdGroup::new(&BTreeSet::from([build_data.sender.clone()]));
-            let value_signed_scalar = collect(&value_signed, &sender_party).with_dependency(all_shards_sent);
-            let value_deserialized_scalar = collect(&value_deserialized, &sender_party);
+        let original_message = compute_scalar(
+            "scheme",
+            (&sender_node, &value_signed_scalar, &value_deserialized_scalar),
+            make_original_message,
+        )
+        .with_dependency(all_shards_sent);
 
-            let original_message = compute_scalar(
-                "scheme",
-                make_original_message,
-                &[
-                    ("sender", (&sender).into()),
-                    ("value_signed", (&value_signed_scalar).into()),
-                    ("value", (&value_deserialized_scalar).into()),
-                ],
-            );
-
-            let echo = compute_scalar(
-                "echo",
-                make_echo,
-                &[
-                    ("sender", (&sender).into()),
-                    ("value_signed", (&value_signed_scalar).into()),
-                    ("receivers", (&receivers).into()),
-                ],
-            )
+        let echo = compute_scalar("echo", (&sender_node, &value_signed_scalar), make_echo)
             .with_dependency(&value_deserialized_scalar);
 
-            let echo_sent = message_echo_out.send(&echo, &build_data.receivers);
-            let echo_received = message_echo_in.receive();
+        let echo_sent = message_echo_out.send(&echo, &build_data.receivers);
+        let echo_received = message_echo_in.receive();
 
-            let echo_checked = compute_mapping_sender_fallible(
-                "echo_checked",
-                check_echo,
-                &[("sender", (&sender).into()), ("echo", (&echo_received).into())],
-            );
+        let echo_checked = compute_mapping_sender_fallible("echo_checked", check_echo, (&sender_node, &echo_received));
 
-            let echo_processed = compute_mapping_third_party_fallible(
-                "echo_processed",
-                process_echo,
-                &[
-                    ("sender", (&sender).into()),
-                    ("original_message", (&original_message).into()),
-                    ("echo", (&echo_checked).into()),
-                    ("receivers_to_indices", (&receivers_to_indices).into()),
-                ],
-                verify_process_echo,
-            );
+        let echo_processed = compute_mapping_third_party_fallible(
+            "echo_processed",
+            process_echo,
+            (&sender_node, &original_message, &echo_checked, &receivers_to_indices),
+            verify_process_echo,
+        );
 
-            let all_echos_to_check_root = collect_into(
-                "to_check_root",
-                &echo_processed,
-                &ThresholdGroup::new_threshold(&build_data.receivers, echos_to_check_root),
-            )
-            .with_dependency(&echo_sent);
+        let all_echos_to_check_root = collect_into(
+            "to_check_root",
+            &echo_processed,
+            &ThresholdGroup::new_threshold(&build_data.receivers, echos_to_check_root),
+        );
 
-            let root_checked = compute_scalar_third_party_attributable(
-                "root_checked",
-                interpolate_and_check_root,
-                &[
-                    ("processed_echos", (&all_echos_to_check_root).into()),
-                    ("sender", (&sender).into()),
-                    ("original_message", (&original_message).into()),
-                ],
-                verify_interpolate_and_check_root_error,
-            );
+        let root_checked = compute_scalar_third_party_attributable(
+            "root_checked",
+            interpolate_and_check_root,
+            (&all_echos_to_check_root, &sender_node, &original_message),
+            verify_interpolate_and_check_root_error,
+        )
+        .with_dependency(&echo_sent);
 
-            let ready_received = message_ready_in.receive();
+        let ready_received = message_ready_in.receive();
 
-            let all_readies_to_send_ready = collect_into(
-                "to_send_ready",
-                &ready_received,
-                &ThresholdGroup::new_threshold(&build_data.receivers, readies_to_send_ready),
-            );
+        let all_readies_to_send_ready = collect_into(
+            "to_send_ready",
+            &ready_received,
+            &ThresholdGroup::new_threshold(&build_data.receivers, readies_to_send_ready),
+        );
 
-            let send_ready_trigger = merge_scalars(&root_checked, &all_readies_to_send_ready);
-            let ready = constant("ready", ());
-            let ready_sent = message_ready_out
-                .send(&ready, &build_data.receivers)
-                .with_dependency(&send_ready_trigger);
+        let send_ready_trigger = merge_scalars(&root_checked, &all_readies_to_send_ready);
+        let ready = constant("ready", ());
+        let ready_sent = message_ready_out
+            .send(&ready, &build_data.receivers)
+            .with_dependency(&send_ready_trigger);
 
-            let all_echos_to_finalize = collect_into(
-                "echos_to_finalize",
-                &echo_processed,
-                &ThresholdGroup::new_threshold(&build_data.receivers, echos_to_finalize),
-            )
-            .with_dependency(&echo_sent);
+        let all_echos_to_finalize = collect_into(
+            "echos_to_finalize",
+            &echo_processed,
+            &ThresholdGroup::new_threshold(&build_data.receivers, echos_to_finalize),
+        );
 
-            let all_readies_to_finalize = collect_into(
-                "readies_to_finalize",
-                &ready_received,
-                &ThresholdGroup::new_threshold(&build_data.receivers, readies_to_finalize),
-            );
+        let all_readies_to_finalize = collect_into(
+            "readies_to_finalize",
+            &ready_received,
+            &ThresholdGroup::new_threshold(&build_data.receivers, readies_to_finalize),
+        );
 
-            let finalize_trigger = merge_scalars(&all_echos_to_finalize, &all_readies_to_finalize);
+        let finalize_trigger = merge_scalars(&all_echos_to_finalize, &all_readies_to_finalize);
 
-            let output = compute_scalar(
-                "output",
-                finalize::<SP, T>,
-                &[
-                    ("processed_echos", (&all_echos_to_finalize).into()),
-                    ("original_message", (&original_message).into()),
-                ],
-            )
+        compute_scalar("output", (&all_echos_to_finalize, &original_message), finalize::<SP, T>)
+            .with_dependency(&echo_sent)
             .with_dependency(&finalize_trigger)
-            .with_dependency(&ready_sent);
-
-            Ok(output)
-        } else {
-            Ok(constant::<_, Option<T>>("output", None).with_dependency(all_shards_sent))
-        }
+            .with_dependency(&ready_sent)
+    } else {
+        constant::<_, Option<T>>("output", None).with_dependency(all_shards_sent)
     }
 }

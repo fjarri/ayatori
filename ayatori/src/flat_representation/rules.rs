@@ -1,7 +1,4 @@
-use alloc::{
-    collections::{BTreeMap, BTreeSet},
-    string::{String, ToString},
-};
+use alloc::{collections::BTreeSet, string::ToString, vec::Vec};
 use core::fmt::{self, Display};
 
 use itertools::Itertools;
@@ -48,7 +45,7 @@ pub(super) enum ScalarRuleKind<SP: SessionParameters> {
     Compute {
         store_in: ComputedScalarTag,
         function: ScalarFunction<SP>,
-        args: BTreeMap<String, ScalarTag>,
+        args: Vec<ScalarTag>,
     },
     SerializeAndSign {
         store_in: LocalSignedBCTag,
@@ -70,14 +67,7 @@ impl<SP: SessionParameters> ScalarRule<SP> {
         let dependencies_condition =
             ScalarConditionWithState::new(ScalarCondition::from_dependencies(&node.dependencies));
 
-        let arg_tags = node
-            .args
-            .iter()
-            .map(|(name, arg)| {
-                let arg = arg.store_in().to_owned();
-                (name.clone(), arg)
-            })
-            .collect();
+        let arg_tags = node.args.iter().map(|arg| arg.store_in().to_owned()).collect();
 
         Self {
             dependencies_condition,
@@ -238,7 +228,7 @@ pub(super) enum MappingRuleKind<SP: SessionParameters> {
     Compute {
         store_in: ComputedMappingTag,
         function: MappingFunction<SP>,
-        args: BTreeMap<String, AnyTag>,
+        args: Vec<AnyTag>,
         on_error: OnError,
     },
     SerializeAndSign {
@@ -266,14 +256,7 @@ impl<SP: SessionParameters> MappingRule<SP> {
         let element_condition =
             ElementConditionWithState::new(ElementCondition::from_compute_mapping(node), possible_ids);
 
-        let arg_tags = node
-            .args
-            .iter()
-            .map(|(name, arg)| {
-                let arg = arg.store_in().to_owned();
-                (name.clone(), arg)
-            })
-            .collect();
+        let arg_tags = node.args.iter().map(|arg| arg.store_in().to_owned()).collect();
 
         Self {
             dependencies_condition,
@@ -501,7 +484,7 @@ impl<SP: SessionParameters> Display for ScalarRule<SP> {
             } => writeln!(
                 f,
                 "  {store_in} = {function}({})",
-                args.values().map(ToString::to_string).join(", ")
+                args.iter().map(ToString::to_string).join(", ")
             ),
             ScalarRuleKind::SerializeAndSign {
                 store_in,
@@ -550,7 +533,7 @@ impl<SP: SessionParameters> Display for MappingRuleKind<SP> {
             } => writeln!(
                 f,
                 "{store_in} = {function}({})",
-                args.values().map(ToString::to_string).join(", ")
+                args.iter().map(ToString::to_string).join(", ")
             ),
             Self::SerializeAndSign {
                 store_in,

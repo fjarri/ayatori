@@ -8,58 +8,81 @@ use ayatori::{
     dev::{
         BinaryFormat, BlockMessagesRule, Replacement, RunSyncConfig, TestSessionParams, TestSigner, run_sessions_sync,
     },
-    protocol_author_api::{Args, FullName, PrivateInputs, PublicInputs, UnattributableError},
+    protocol_author_api::{
+        Args, BuildContext, CallContext, FullName, ProtocolInputs, TComputeScalar, UnattributableError, Value,
+        compute_scalar,
+    },
     protocol_user_api::*,
-    signature::{Keypair, rand_core::SeedableRng},
+    signature::{
+        Keypair,
+        rand_core::{SeedableRng, TryRng},
+    },
 };
 
 use crate::{
-    BuildData, ReliableBroadcast,
+    BuildData, rbc_receiver, rbc_sender,
     sharding::{FullShardSet, Scheme, ShardKind},
 };
 
-type Value = u64;
+type Data = u64;
 
-#[derive(Debug, Clone, Copy)]
-pub enum PrivateData {
-    Sender(Value),
-    NotSender,
+#[derive_where::derive_where(Debug, Clone)]
+struct SharedData<SP: SessionParameters> {
+    sender: Option<SP::Verifier>,
+    receivers: BTreeSet<SP::Verifier>,
+    max_faulty_parties: usize,
 }
 
-impl<SP: SessionParameters> ExecutableProtocol<SP> for ReliableBroadcast<Value> {
-    type PrivateData = PrivateData;
-    type SharedData = BuildData<SP>;
-    type Output = Option<Value>;
+struct WrapperProtocol;
 
-    fn make_private_inputs(private_data: &Self::PrivateData) -> PrivateInputs {
-        match private_data {
-            PrivateData::NotSender => PrivateInputs::new(),
-            PrivateData::Sender(value) => PrivateInputs::new().input("to_broadcast", *value),
-        }
-    }
-
-    fn make_public_inputs(_shared_data: &Self::SharedData) -> PublicInputs {
-        PublicInputs::new()
-    }
+impl<SP: SessionParameters> Protocol<SP> for WrapperProtocol {
+    type PrivateData = ();
+    type BuildData = SharedData<SP>;
+    type SharedData = SharedData<SP>;
+    type OutputNode = TComputeScalar<SP, Option<Data>>;
 
     fn make_build_data(shared_data: &Self::SharedData) -> Self::BuildData {
         shared_data.clone()
     }
 
     fn all_participants(shared_data: &Self::SharedData) -> BTreeSet<SP::Verifier> {
-        shared_data.all_parties()
+        let mut all_parties = shared_data.receivers.clone();
+        if let Some(sender) = &shared_data.sender {
+            all_parties.insert(sender.clone());
+        }
+        all_parties
+    }
+
+    fn build(
+        context: &BuildContext<SP, Self>,
+        inputs: ProtocolInputs<SP, Self>,
+    ) -> Result<Self::OutputNode, RuntimeError> {
+        let build_data = context.build_data();
+        let rbc_build_data = BuildData::new(
+            context.my_id(),
+            &build_data.receivers,
+            build_data.sender.as_ref(),
+            build_data.max_faulty_parties,
+        )?;
+        if build_data.sender.is_some() {
+            Ok(rbc_receiver(&rbc_build_data, ()))
+        } else {
+            let to_broadcast = compute_scalar("to_broadcast", (inputs.rng(),), |mut rng: (SP::Rng,)| {
+                Ok(rng.0.try_next_u64().unwrap())
+            });
+            Ok(rbc_sender(&rbc_build_data, (&to_broadcast,)))
+        }
     }
 }
 
 type SP = TestSessionParams<BinaryFormat, ChaCha8Rng>;
-type S = Session<SP, ReliableBroadcast<Value>>;
+type S = Session<SP, WrapperProtocol>;
 
 #[test]
 fn happy_path() {
     let signers = (1..4).map(TestSigner::new).collect::<Vec<_>>();
     let ids = signers.iter().map(Keypair::verifying_key).collect::<Vec<_>>();
-
-    let build_data = BuildData::new(&ids.iter().copied().collect(), &ids[0], 1).unwrap();
+    let receivers = BTreeSet::from_iter(ids.iter().copied());
 
     let mut rng = ChaCha8Rng::seed_from_u64(123);
     let session_id = SessionId::random(&mut rng).unwrap();
@@ -67,29 +90,37 @@ fn happy_path() {
     let sessions = signers
         .into_iter()
         .map(|signer| {
-            let private_data = if signer.verifying_key() == ids[0] {
-                PrivateData::Sender(111)
+            let shared_data = if signer.verifying_key() == ids[0] {
+                SharedData {
+                    receivers: receivers.clone(),
+                    sender: None,
+                    max_faulty_parties: 1,
+                }
             } else {
-                PrivateData::NotSender
+                SharedData {
+                    receivers: receivers.clone(),
+                    sender: Some(ids[0]),
+                    max_faulty_parties: 1,
+                }
             };
-            S::new(session_id.clone(), signer, &private_data, &build_data).unwrap()
+            S::new(&mut rng, session_id.clone(), signer, &(), &shared_data).unwrap()
         })
         .collect::<Vec<_>>();
     let results = run_sessions_sync(&mut rng, sessions).unwrap();
 
-    assert_eq!(results.reports[&ids[0]].success_ref().unwrap(), &Some(111));
-    assert_eq!(results.reports[&ids[1]].success_ref().unwrap(), &Some(111));
-    assert_eq!(results.reports[&ids[2]].success_ref().unwrap(), &Some(111));
+    let value = results.reports[&ids[0]].success_ref().unwrap();
+    assert!(value.is_some());
+
+    assert_eq!(results.reports[&ids[1]].success_ref().unwrap(), value);
+    assert_eq!(results.reports[&ids[2]].success_ref().unwrap(), value);
 }
 
 #[test]
 fn happy_path_distinct_sender() {
     let signers = (1..5).map(TestSigner::new).collect::<Vec<_>>();
     let ids = signers.iter().map(Keypair::verifying_key).collect::<Vec<_>>();
-
-    let mut receivers = ids.iter().copied().collect::<BTreeSet<_>>();
+    let mut receivers = BTreeSet::from_iter(ids.iter().copied());
     receivers.remove(&ids[0]);
-    let build_data = BuildData::new(&receivers, &ids[0], 1).unwrap();
 
     let mut rng = ChaCha8Rng::seed_from_u64(123);
     let session_id = SessionId::random(&mut rng).unwrap();
@@ -97,28 +128,38 @@ fn happy_path_distinct_sender() {
     let sessions = signers
         .into_iter()
         .map(|signer| {
-            let private_data = if signer.verifying_key() == ids[0] {
-                PrivateData::Sender(111)
+            let shared_data = if signer.verifying_key() == ids[0] {
+                SharedData {
+                    receivers: receivers.clone(),
+                    sender: None,
+                    max_faulty_parties: 1,
+                }
             } else {
-                PrivateData::NotSender
+                SharedData {
+                    receivers: receivers.clone(),
+                    sender: Some(ids[0]),
+                    max_faulty_parties: 1,
+                }
             };
-            S::new(session_id.clone(), signer, &private_data, &build_data).unwrap()
+            S::new(&mut rng, session_id.clone(), signer, &(), &shared_data).unwrap()
         })
         .collect::<Vec<_>>();
     let results = run_sessions_sync(&mut rng, sessions).unwrap();
 
     assert_eq!(results.reports[&ids[0]].success_ref().unwrap(), &None);
-    assert_eq!(results.reports[&ids[1]].success_ref().unwrap(), &Some(111));
-    assert_eq!(results.reports[&ids[2]].success_ref().unwrap(), &Some(111));
-    assert_eq!(results.reports[&ids[3]].success_ref().unwrap(), &Some(111));
+
+    let value = results.reports[&ids[1]].success_ref().unwrap();
+    assert!(value.is_some());
+
+    assert_eq!(results.reports[&ids[2]].success_ref().unwrap(), value);
+    assert_eq!(results.reports[&ids[3]].success_ref().unwrap(), value);
 }
 
 #[test]
 fn happy_path_n_of_n() {
     let signers = (1..4).map(TestSigner::new).collect::<Vec<_>>();
     let ids = signers.iter().map(Keypair::verifying_key).collect::<Vec<_>>();
-
-    let build_data = BuildData::new(&ids.iter().copied().collect(), &ids[0], 0).unwrap();
+    let receivers = BTreeSet::from_iter(ids.iter().copied());
 
     let mut rng = ChaCha8Rng::seed_from_u64(123);
     let session_id = SessionId::random(&mut rng).unwrap();
@@ -126,27 +167,36 @@ fn happy_path_n_of_n() {
     let sessions = signers
         .into_iter()
         .map(|signer| {
-            let private_data = if signer.verifying_key() == ids[0] {
-                PrivateData::Sender(111)
+            let shared_data = if signer.verifying_key() == ids[0] {
+                SharedData {
+                    receivers: receivers.clone(),
+                    sender: None,
+                    max_faulty_parties: 0,
+                }
             } else {
-                PrivateData::NotSender
+                SharedData {
+                    receivers: receivers.clone(),
+                    sender: Some(ids[0]),
+                    max_faulty_parties: 0,
+                }
             };
-            S::new(session_id.clone(), signer, &private_data, &build_data).unwrap()
+            S::new(&mut rng, session_id.clone(), signer, &(), &shared_data).unwrap()
         })
         .collect::<Vec<_>>();
     let results = run_sessions_sync(&mut rng, sessions).unwrap();
 
-    assert_eq!(results.reports[&ids[0]].success_ref().unwrap(), &Some(111));
-    assert_eq!(results.reports[&ids[1]].success_ref().unwrap(), &Some(111));
-    assert_eq!(results.reports[&ids[2]].success_ref().unwrap(), &Some(111));
+    let value = results.reports[&ids[0]].success_ref().unwrap();
+    assert!(value.is_some());
+
+    assert_eq!(results.reports[&ids[1]].success_ref().unwrap(), value);
+    assert_eq!(results.reports[&ids[2]].success_ref().unwrap(), value);
 }
 
 #[test]
 fn unresponsive_party() {
     let signers = (1..4).map(TestSigner::new).collect::<Vec<_>>();
     let ids = signers.iter().map(Keypair::verifying_key).collect::<Vec<_>>();
-
-    let build_data = BuildData::new(&ids.iter().copied().collect(), &ids[0], 1).unwrap();
+    let receivers = BTreeSet::from_iter(ids.iter().copied());
 
     let mut rng = ChaCha8Rng::seed_from_u64(123);
     let session_id = SessionId::random(&mut rng).unwrap();
@@ -154,12 +204,20 @@ fn unresponsive_party() {
     let sessions = signers
         .into_iter()
         .map(|signer| {
-            let private_data = if signer.verifying_key() == ids[0] {
-                PrivateData::Sender(111)
+            let shared_data = if signer.verifying_key() == ids[0] {
+                SharedData {
+                    receivers: receivers.clone(),
+                    sender: None,
+                    max_faulty_parties: 1,
+                }
             } else {
-                PrivateData::NotSender
+                SharedData {
+                    receivers: receivers.clone(),
+                    sender: Some(ids[0]),
+                    max_faulty_parties: 1,
+                }
             };
-            S::new(session_id.clone(), signer, &private_data, &build_data).unwrap()
+            S::new(&mut rng, session_id.clone(), signer, &(), &shared_data).unwrap()
         })
         .collect::<Vec<_>>();
 
@@ -171,8 +229,10 @@ fn unresponsive_party() {
 
     let results = runner.run_sessions(&mut rng, sessions).unwrap();
 
-    assert_eq!(results.reports[&ids[0]].success_ref().unwrap(), &Some(111));
-    assert_eq!(results.reports[&ids[1]].success_ref().unwrap(), &Some(111));
+    let value = results.reports[&ids[0]].success_ref().unwrap();
+    assert!(value.is_some());
+
+    assert_eq!(results.reports[&ids[1]].success_ref().unwrap(), value);
     assert!(matches!(
         results.reports[&ids[2]].outcome,
         SessionOutcome::Unfinishable(_)
@@ -182,12 +242,13 @@ fn unresponsive_party() {
 #[expect(clippy::unnecessary_wraps)]
 fn malicious_make_shards<SP: SessionParameters>(
     orig_value: &(Scheme, FullShardSet),
-    _args: &Args<SP>,
+    _args: &[Value],
+    _context: &CallContext<SP>,
 ) -> Result<(Scheme, FullShardSet), UnattributableError> {
     let (scheme, mut shards) = orig_value.clone();
     for shard in shards.as_mut() {
         if shard.kind() == ShardKind::Recovery {
-            shard.data_mut().copy_from_slice(&[0xff, 0xff]);
+            shard.data_mut().fill(0xff);
             break;
         }
     }
@@ -198,8 +259,7 @@ fn malicious_make_shards<SP: SessionParameters>(
 fn sender_fault() {
     let signers = (1..4).map(TestSigner::new).collect::<Vec<_>>();
     let ids = signers.iter().map(Keypair::verifying_key).collect::<Vec<_>>();
-
-    let build_data = BuildData::new(&ids.iter().copied().collect(), &ids[0], 1).unwrap();
+    let receivers = BTreeSet::from_iter(ids.iter().copied());
 
     let mut rng = ChaCha8Rng::seed_from_u64(123);
     let session_id = SessionId::random(&mut rng).unwrap();
@@ -208,13 +268,22 @@ fn sender_fault() {
         .into_iter()
         .map(|signer| {
             if signer.verifying_key() == ids[0] {
-                let private_data = PrivateData::Sender(111);
+                let shared_data = SharedData {
+                    receivers: receivers.clone(),
+                    sender: None,
+                    max_faulty_parties: 1,
+                };
                 let replacement =
                     Replacement::<SP>::compute_scalar(&["scheme_and_shards"], malicious_make_shards).unwrap();
-                S::new_with_replacements(session_id.clone(), signer, &private_data, &build_data, &[&replacement])
+                S::new_with_replacements(&mut rng, session_id.clone(), signer, &(), &shared_data, &[&replacement])
                     .unwrap()
             } else {
-                S::new(session_id.clone(), signer, &PrivateData::NotSender, &build_data).unwrap()
+                let shared_data = SharedData {
+                    receivers: receivers.clone(),
+                    sender: Some(ids[0]),
+                    max_faulty_parties: 1,
+                };
+                S::new(&mut rng, session_id.clone(), signer, &(), &shared_data).unwrap()
             }
         })
         .collect::<Vec<_>>();

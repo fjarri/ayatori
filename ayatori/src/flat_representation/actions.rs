@@ -1,7 +1,4 @@
-use alloc::{
-    collections::{BTreeMap, BTreeSet},
-    string::String,
-};
+use alloc::{collections::BTreeSet, vec::Vec};
 
 use super::rules::OnError;
 use crate::{
@@ -17,7 +14,7 @@ use crate::{
 pub(crate) struct ComputeScalarAction<SP: SessionParameters> {
     pub(crate) store_in: ComputedScalarTag,
     pub(crate) function: ScalarFunction<SP>,
-    pub(crate) args: BTreeMap<String, ScalarTag>,
+    pub(crate) args: Vec<ScalarTag>,
 }
 
 #[derive_where::derive_where(Debug)]
@@ -25,7 +22,7 @@ pub(crate) struct ComputeMappingElementAction<SP: SessionParameters> {
     pub(crate) store_in: ComputedMappingTag,
     pub(crate) index: SP::Verifier,
     pub(crate) function: MappingFunction<SP>,
-    pub(crate) args: BTreeMap<String, AnyTag>,
+    pub(crate) args: Vec<AnyTag>,
     pub(crate) on_error: OnError,
 }
 

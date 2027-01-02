@@ -1,241 +1,186 @@
-use alloc::{
-    collections::{BTreeMap, BTreeSet},
-    format,
-    string::{String, ToString},
-    vec::Vec,
-};
+use alloc::{collections::BTreeSet, format, string::String, vec, vec::Vec};
 use core::marker::PhantomData;
 
 use serde::{Deserialize, Serialize};
 
 use super::{
-    any_node::AnyNode,
-    args::{ArgNodes, PartyBuildData, ProtocolArgs},
     specific_nodes::{
-        Collect, ComputeMapping, ComputeMappingKind, ComputeScalar, ComputeScalarKind, DeserializeAndCheck,
-        GeneralizedNode, MergeScalars, Node, Receive, ScalarArgument, SendAll, SendBC, SendDM, SerializeAndSignBC,
-        SerializeAndSignDM,
+        Collect, ComputeMapping, ComputeMappingKind, ComputeScalar, ComputeScalarKind, Constant, DeserializeAndCheck,
+        GeneralizedNode, MergeScalars, Node, NodeId, Receive, SendAll, SendBC, SendDM, SerializeAndSignBC,
+        SerializeAndSignDM, SessionRng,
     },
-    union_nodes::{BroadcastArg, CollectArg, ComputeMappingArg, ComputeScalarArg, DirectMessageArg},
+    typed_args::{
+        TBroadcastArg, TCollectArg, TComputeMappingArg, TComputeMappingArgs, TComputeScalarArg, TComputeScalarArgs,
+        TDirectMessageArg,
+    },
+    typed_function_args::{CallContext, ExtractArgs, Refs, ScalarFnArgs},
+    typed_nodes::{
+        SubprotocolArg, SubprotocolOutput, TCollect, TComputeMapping, TComputeScalar, TConstant, TDeserializeAndCheck,
+        TMergeScalars, TReceive,
+    },
+    union_nodes::CollectArg,
 };
 use crate::{
     entities::{
-        Args, AssociatedData, ComputedMappingTag, ComputedScalarTag, DeserializeArgs, DeserializeFunction, Erasable,
-        EvidenceVerdict, FullName, LocalSignedBCTag, LocalSignedDMTag, MaybeAttributableError, MergedScalarTag,
-        OneOrBoth, PartyGroup, RemoteSignedTag, RuntimeError, ScalarArgumentTag, SenderAttributableMappingFunction,
+        Args, AssociatedData, ComputedMappingTag, ComputedScalarTag, ConstantTag, DeserializeArgs, DeserializeFunction,
+        Erasable, EvidenceVerdict, FullName, LocalSignedBCTag, LocalSignedDMTag, MaybeAttributableError,
+        MergedScalarTag, OneOrBoth, PartyGroup, RemoteSignedTag, RuntimeError, SenderAttributableMappingFunction,
         SenderAttributableVerificationFunction, SenderAttributableWithRevealMappingFunction, SenderError,
         SenderErrorWithReveal, SerdeAdapter, SerializeAndSignBCFunction, SerializeAndSignDMFunction, SerializeArgs,
-        SessionId, SignedValue, SimpleMappingFunction, SimpleScalarFunction, ThirdPartyAttributableMappingFunction,
-        ThirdPartyAttributableScalarFunction, ThirdPartyAttributableVerificationFunction, ThirdPartyError,
-        UnattributableError, UnattributableMappingFunction, UnattributableMappingFunctionWithRng,
-        UnattributableOptionalScalarFunction, UnattributableScalarFunction, UnattributableScalarFunctionWithRng, Value,
+        SessionId, SignedValue, SimpleMappingFunction, SimpleScalarFunction, TUnattributableScalarFunction,
+        ThirdPartyAttributableMappingFunction, ThirdPartyAttributableScalarFunction,
+        ThirdPartyAttributableVerificationFunction, ThirdPartyError, UnattributableError,
+        UnattributableMappingFunction, UnattributableMappingFunctionWithRng, UnattributableOptionalScalarFunction,
+        Value,
     },
     traced_error::TraceableResult,
-    traits::{ComposableProtocol, SessionParameters},
+    traits::SessionParameters,
 };
 
-pub(crate) fn scalar_argument<SP: SessionParameters>(name: &str) -> Node<ScalarArgument<SP>> {
-    Node::new(ScalarArgument {
-        store_in: ScalarArgumentTag::new(name),
-        name: name.into(),
+#[cfg(doc)]
+use crate::protocol_author_api::Protocol;
+
+pub(crate) fn private_data_leaf<SP: SessionParameters, T: Erasable>() -> TConstant<SP, T> {
+    TConstant::new(Node::new(Constant {
+        store_in: ConstantTag::new("private-data"),
         phantom: PhantomData,
-    })
+    }))
+}
+
+pub(crate) fn shared_data_leaf<SP: SessionParameters, T: Erasable>() -> TConstant<SP, T> {
+    TConstant::new(Node::new(Constant {
+        store_in: ConstantTag::new("shared-data"),
+        phantom: PhantomData,
+    }))
+}
+
+pub(crate) fn session_rng_leaf<SP: SessionParameters>() -> Node<SessionRng<SP>> {
+    Node::new(SessionRng::new())
 }
 
 /// Creates a scalar node that returns `value` every time it is called.
-pub fn constant<SP: SessionParameters, Ret: Erasable>(name: &str, value: Ret) -> Node<ComputeScalar<SP>> {
+pub fn constant<SP: SessionParameters, Ret: Erasable>(name: &str, value: Ret) -> TComputeScalar<SP, Ret> {
     let erased_value = Value::new(value);
-    Node::new(ComputeScalar {
+    let node = Node::new(ComputeScalar {
         store_in: ComputedScalarTag::new(name),
         kind: ComputeScalarKind::Simple {
-            function: SimpleScalarFunction::Unattributable(UnattributableScalarFunction::new_with_name(
+            function: SimpleScalarFunction::TUnattributable(TUnattributableScalarFunction::new_with_name(
                 name,
-                move |_args| Ok(erased_value.clone()),
+                move |_args, _context| Ok(erased_value.clone()),
             )),
         },
-        args: BTreeMap::new(),
+        args: Vec::new(),
         dependencies: Vec::new(),
-    })
-}
-
-/// Creates a scalar node that repackages another scalar node.
-///
-/// Used to attach dependencies to an externally passed node.
-#[must_use]
-pub fn scalar_alias<SP: SessionParameters>(
-    name: &str,
-    node: impl Into<ComputeScalarArg<SP>>,
-) -> Node<ComputeScalar<SP>> {
-    let arg_name = "value";
-    Node::new(ComputeScalar {
-        store_in: ComputedScalarTag::new(name),
-        kind: ComputeScalarKind::Simple {
-            function: SimpleScalarFunction::Unattributable(UnattributableScalarFunction::new_with_name(
-                "alias",
-                move |args| Ok(args.get_value(arg_name)?.clone()),
-            )),
-        },
-        args: [(arg_name.into(), node.into())].into(),
-        dependencies: Vec::new(),
-    })
+    });
+    TComputeScalar::new(node)
 }
 
 /// Creates a mapping node that repackages another mapping node.
 ///
 /// Used to attach dependencies to an externally passed node.
 #[must_use]
-pub fn mapping_alias<SP: SessionParameters>(
+pub fn mapping_alias<SP: SessionParameters, T: Erasable>(
     name: &str,
-    node: impl Into<ComputeMappingArg<SP>>,
-) -> Node<ComputeMapping<SP>> {
-    let arg_name = "value";
-    Node::new(ComputeMapping {
+    node: &impl TComputeMappingArg<SP, Type = T>,
+) -> TComputeMapping<SP, T> {
+    let node = Node::new(ComputeMapping {
         store_in: ComputedMappingTag::new(name),
         kind: ComputeMappingKind::Simple {
             function: SimpleMappingFunction::Unattributable(UnattributableMappingFunction::new_with_name(
                 "alias",
-                move |_id, args| Ok(args.get_value(arg_name)?.clone()),
+                move |_id, args| Ok(args.get_value(0)?.clone()),
             )),
         },
-        args: [(arg_name.into(), node.into())].into(),
+        args: vec![node.erase()],
         dependencies: Vec::new(),
-    })
-}
-
-/// A set of arguments to a [`ComputeScalar`] node.
-#[derive_where::derive_where(Debug)]
-pub struct ComputeScalarArgs<SP: SessionParameters>(BTreeMap<String, ComputeScalarArg<SP>>);
-
-impl<SP: SessionParameters, const N: usize> From<&[(&str, ComputeScalarArg<SP>); N]> for ComputeScalarArgs<SP> {
-    /// Note that this implementation will not check for repeating argument names.
-    /// Only the last one will be actually stored.
-    fn from(source: &[(&str, ComputeScalarArg<SP>); N]) -> Self {
-        let mut args = BTreeMap::new();
-        for (name, arg) in source {
-            args.insert(name.to_string(), arg.get_strong_ref());
-        }
-        Self(args)
-    }
-}
-
-/// A set of arguments to a [`ComputeMapping`] node.
-#[derive_where::derive_where(Debug)]
-pub struct ComputeMappingArgs<SP: SessionParameters>(BTreeMap<String, ComputeMappingArg<SP>>);
-
-impl<SP: SessionParameters, const N: usize> From<&[(&str, ComputeMappingArg<SP>); N]> for ComputeMappingArgs<SP> {
-    /// Note that this implementation will not check for repeating argument names.
-    /// Only the last one will be actually stored.
-    fn from(source: &[(&str, ComputeMappingArg<SP>); N]) -> Self {
-        let mut args = BTreeMap::new();
-        for (name, arg) in source {
-            args.insert(name.to_string(), arg.get_strong_ref());
-        }
-        Self(args)
-    }
+    });
+    TComputeMapping::new(node)
 }
 
 /// Calls `function` and saves the result to the scalar slot `name`.
-pub fn compute_scalar<SP: SessionParameters, Ret: Erasable>(
-    name: &str,
-    function: impl 'static + Send + Sync + Fn(&Args<SP>) -> Result<Ret, UnattributableError>,
-    args: impl Into<ComputeScalarArgs<SP>>,
-) -> Node<ComputeScalar<SP>> {
-    let args: ComputeScalarArgs<SP> = args.into();
-    Node::new(ComputeScalar {
-        store_in: ComputedScalarTag::new(name),
-        kind: ComputeScalarKind::Simple {
-            function: SimpleScalarFunction::Unattributable(UnattributableScalarFunction::new_erased(function)),
+pub fn compute_scalar<SP, A, R, F>(name: &str, args: A, function: F) -> TComputeScalar<SP, R>
+where
+    SP: SessionParameters,
+    A: ScalarFnArgs<SP>,
+    R: Erasable,
+    F: 'static + Send + Sync + for<'a> Fn(Refs<'a, SP, A::Types>) -> Result<R, UnattributableError>,
+{
+    let function = SimpleScalarFunction::TUnattributable(TUnattributableScalarFunction::new(
+        move |values: &[Value], context: &CallContext<SP>| {
+            function(<A::Types as ExtractArgs<SP>>::extract(values, context)?).map(Value::new)
         },
-        args: args.0,
-        dependencies: Vec::new(),
-    })
-}
+    ));
 
-/// Same as [`compute_scalar`], but `function` may use an RNG.
-pub fn compute_scalar_with_rng<SP: SessionParameters, Ret: Erasable>(
-    name: &str,
-    function: impl 'static + Send + Sync + Fn(&mut SP::Rng, &Args<SP>) -> Result<Ret, UnattributableError>,
-    args: impl Into<ComputeScalarArgs<SP>>,
-) -> Node<ComputeScalar<SP>> {
-    let args: ComputeScalarArgs<SP> = args.into();
-    Node::new(ComputeScalar {
+    let node = Node::new(ComputeScalar {
         store_in: ComputedScalarTag::new(name),
-        kind: ComputeScalarKind::Simple {
-            function: SimpleScalarFunction::UnattributableWithRng(UnattributableScalarFunctionWithRng::new_erased(
-                function,
-            )),
-        },
-        args: args.0,
+        kind: ComputeScalarKind::Simple { function },
+        args: args.nodes(),
         dependencies: Vec::new(),
-    })
+    });
+    TComputeScalar::new(node)
 }
 
 fn fork_left<SP: SessionParameters, LRet: Erasable + Clone, RRet: Erasable + Clone>(
     lname: &str,
-    fork: &Node<ComputeScalar<SP>>,
-) -> Node<ComputeScalar<SP>> {
-    let largs = ComputeScalarArgs::from(&[("fork", fork.into())]);
-    Node::new(ComputeScalar {
+    fork: &TComputeScalar<SP, OneOrBoth<LRet, RRet>>,
+) -> TComputeScalar<SP, LRet> {
+    let args = TComputeScalarArgs::erase((fork,));
+    let node = Node::new(ComputeScalar {
         store_in: ComputedScalarTag::new(lname),
         kind: ComputeScalarKind::Simple {
             function: SimpleScalarFunction::UnattributableOptional(UnattributableOptionalScalarFunction::new(|args| {
-                match args.get::<OneOrBoth<LRet, RRet>>("fork")? {
+                match args.get::<OneOrBoth<LRet, RRet>>(0)? {
                     OneOrBoth::Left(left) | OneOrBoth::Both { left, .. } => Ok(Some(Value::new(left.clone()))),
                     OneOrBoth::Right(_) => Ok(None),
                 }
             })),
         },
-        args: largs.0,
+        args,
         dependencies: Vec::new(),
-    })
+    });
+    TComputeScalar::new(node)
 }
 
 fn fork_right<SP: SessionParameters, LRet: Erasable + Clone, RRet: Erasable + Clone>(
     rname: &str,
-    fork: &Node<ComputeScalar<SP>>,
-) -> Node<ComputeScalar<SP>> {
-    let rargs = ComputeScalarArgs::from(&[("fork", fork.into())]);
-    Node::new(ComputeScalar {
+    fork: &TComputeScalar<SP, OneOrBoth<LRet, RRet>>,
+) -> TComputeScalar<SP, RRet> {
+    let args = TComputeScalarArgs::erase((fork,));
+    let node = Node::new(ComputeScalar {
         store_in: ComputedScalarTag::new(rname),
         kind: ComputeScalarKind::Simple {
             function: SimpleScalarFunction::UnattributableOptional(UnattributableOptionalScalarFunction::new(|args| {
-                match args.get::<OneOrBoth<LRet, RRet>>("fork")? {
+                match args.get::<OneOrBoth<LRet, RRet>>(0)? {
                     OneOrBoth::Right(right) | OneOrBoth::Both { right, .. } => Ok(Some(Value::new(right.clone()))),
                     OneOrBoth::Left(_) => Ok(None),
                 }
             })),
         },
-        args: rargs.0,
+        args,
         dependencies: Vec::new(),
-    })
+    });
+    TComputeScalar::new(node)
 }
 
 /// Calls `function` and splits the result into two nodes, depending on the variant used in the return value.
 ///
 /// Both `lname` and `rname` results may or may not be created (and therefore won't trigger any dependent nodes),
 /// depending on what `function` returns.
-pub fn compute_forked_scalar<SP: SessionParameters, LRet: Erasable + Clone, RRet: Erasable + Clone>(
+pub fn compute_forked_scalar<SP, A, LRet, RRet, F>(
     fork_name: &str,
     lname: &str,
     rname: &str,
-    function: impl 'static + Send + Sync + Fn(&Args<SP>) -> Result<OneOrBoth<LRet, RRet>, UnattributableError>,
-    args: impl Into<ComputeScalarArgs<SP>>,
-) -> (Node<ComputeScalar<SP>>, Node<ComputeScalar<SP>>) {
-    let fork = compute_scalar(fork_name, function, args);
-    let lnode = fork_left::<SP, LRet, RRet>(lname, &fork);
-    let rnode = fork_right::<SP, LRet, RRet>(rname, &fork);
-    (lnode, rnode)
-}
-
-/// Same as [`compute_forked_scalar`], but `function` may use an RNG.
-pub fn compute_forked_scalar_with_rng<SP: SessionParameters, LRet: Erasable + Clone, RRet: Erasable + Clone>(
-    fork_name: &str,
-    lname: &str,
-    rname: &str,
-    function: impl 'static + Send + Sync + Fn(&mut SP::Rng, &Args<SP>) -> Result<OneOrBoth<LRet, RRet>, UnattributableError>,
-    args: impl Into<ComputeScalarArgs<SP>>,
-) -> (Node<ComputeScalar<SP>>, Node<ComputeScalar<SP>>) {
-    let fork = compute_scalar_with_rng(fork_name, function, args);
+    args: A,
+    function: F,
+) -> (TComputeScalar<SP, LRet>, TComputeScalar<SP, RRet>)
+where
+    SP: SessionParameters,
+    A: ScalarFnArgs<SP>,
+    LRet: Erasable + Clone,
+    RRet: Erasable + Clone,
+    F: 'static + Send + Sync + for<'a> Fn(Refs<'a, SP, A::Types>) -> Result<OneOrBoth<LRet, RRet>, UnattributableError>,
+{
+    let fork = compute_scalar(fork_name, args, function);
     let lnode = fork_left::<SP, LRet, RRet>(lname, &fork);
     let rnode = fork_right::<SP, LRet, RRet>(rname, &fork);
     (lnode, rnode)
@@ -245,22 +190,22 @@ pub fn compute_forked_scalar_with_rng<SP: SessionParameters, LRet: Erasable + Cl
 pub fn compute_scalar_third_party_attributable<SP: SessionParameters, Ret: Erasable>(
     name: &str,
     function: impl 'static + Send + Sync + Fn(&Args<SP>) -> Result<Ret, MaybeAttributableError<ThirdPartyError<SP>>>,
-    args: impl Into<ComputeScalarArgs<SP>>,
+    args: impl TComputeScalarArgs<SP>,
     verification: impl 'static
     + Send
     + Sync
     + Fn(&SP::Verifier, &SessionId<SP>, &AssociatedData<SP>) -> Result<EvidenceVerdict, RuntimeError>,
-) -> Node<ComputeScalar<SP>> {
-    let args: ComputeScalarArgs<SP> = args.into();
-    Node::new(ComputeScalar {
+) -> TComputeScalar<SP, Ret> {
+    let node = Node::new(ComputeScalar {
         store_in: ComputedScalarTag::new(name),
         kind: ComputeScalarKind::ThirdPartyAttributable {
             function: ThirdPartyAttributableScalarFunction::new_erased(function),
             verification: ThirdPartyAttributableVerificationFunction::new(verification),
         },
-        args: args.0,
+        args: args.erase(),
         dependencies: Vec::new(),
-    })
+    });
+    TComputeScalar::new(node)
 }
 
 /// Calls `function` for a set of party IDs and saves the results to the mapping slot `name`.
@@ -269,17 +214,17 @@ pub fn compute_scalar_third_party_attributable<SP: SessionParameters, Ret: Erasa
 pub fn compute_mapping<SP: SessionParameters, Ret: Erasable>(
     name: &str,
     function: impl 'static + Send + Sync + Fn(&SP::Verifier, &Args<SP>) -> Result<Ret, UnattributableError>,
-    args: impl Into<ComputeMappingArgs<SP>>,
-) -> Node<ComputeMapping<SP>> {
-    let args: ComputeMappingArgs<SP> = args.into();
-    Node::new(ComputeMapping {
+    args: impl TComputeMappingArgs<SP>,
+) -> TComputeMapping<SP, Ret> {
+    let node = Node::new(ComputeMapping {
         store_in: ComputedMappingTag::new(name),
         kind: ComputeMappingKind::Simple {
             function: SimpleMappingFunction::Unattributable(UnattributableMappingFunction::new_erased(function)),
         },
-        args: args.0,
+        args: args.erase(),
         dependencies: Vec::new(),
-    })
+    });
+    TComputeMapping::new(node)
 }
 
 /// Same as [`compute_mapping`], but `function` may result in an error
@@ -287,38 +232,38 @@ pub fn compute_mapping<SP: SessionParameters, Ret: Erasable>(
 pub fn compute_mapping_sender_fallible<SP: SessionParameters, Ret: Erasable>(
     name: &str,
     function: impl 'static + Send + Sync + Fn(&SP::Verifier, &Args<SP>) -> Result<Ret, MaybeAttributableError<SenderError>>,
-    args: impl Into<ComputeMappingArgs<SP>>,
-) -> Node<ComputeMapping<SP>> {
-    let args: ComputeMappingArgs<SP> = args.into();
-    Node::new(ComputeMapping {
+    args: impl TComputeMappingArgs<SP>,
+) -> TComputeMapping<SP, Ret> {
+    let node = Node::new(ComputeMapping {
         store_in: ComputedMappingTag::new(name),
         kind: ComputeMappingKind::Simple {
             function: SimpleMappingFunction::SenderAttributable(SenderAttributableMappingFunction::new_erased(
                 function,
             )),
         },
-        args: args.0,
+        args: args.erase(),
         dependencies: Vec::new(),
-    })
+    });
+    TComputeMapping::new(node)
 }
 
 /// Same as [`compute_mapping`], but `function` may use an RNG.
 pub fn compute_mapping_with_rng<SP: SessionParameters, Ret: Erasable>(
     name: &str,
     function: impl 'static + Send + Sync + Fn(&mut SP::Rng, &SP::Verifier, &Args<SP>) -> Result<Ret, UnattributableError>,
-    args: impl Into<ComputeMappingArgs<SP>>,
-) -> Node<ComputeMapping<SP>> {
-    let args: ComputeMappingArgs<SP> = args.into();
-    Node::new(ComputeMapping {
+    args: impl TComputeMappingArgs<SP>,
+) -> TComputeMapping<SP, Ret> {
+    let node = Node::new(ComputeMapping {
         store_in: ComputedMappingTag::new(name),
         kind: ComputeMappingKind::Simple {
             function: SimpleMappingFunction::UnattributableWithRng(UnattributableMappingFunctionWithRng::new_erased(
                 function,
             )),
         },
-        args: args.0,
+        args: args.erase(),
         dependencies: Vec::new(),
-    })
+    });
+    TComputeMapping::new(node)
 }
 
 /// Same as [`compute_mapping`], but `function` may result in an error caused by a third party
@@ -329,22 +274,22 @@ pub fn compute_mapping_third_party_fallible<SP: SessionParameters, Ret: Erasable
     + Send
     + Sync
     + Fn(&SP::Verifier, &Args<SP>) -> Result<Ret, MaybeAttributableError<ThirdPartyError<SP>>>,
-    args: impl Into<ComputeMappingArgs<SP>>,
+    args: impl TComputeMappingArgs<SP>,
     verification: impl 'static
     + Send
     + Sync
     + Fn(&SP::Verifier, &SessionId<SP>, &AssociatedData<SP>) -> Result<EvidenceVerdict, RuntimeError>,
-) -> Node<ComputeMapping<SP>> {
-    let args: ComputeMappingArgs<SP> = args.into();
-    Node::new(ComputeMapping {
+) -> TComputeMapping<SP, Ret> {
+    let node = Node::new(ComputeMapping {
         store_in: ComputedMappingTag::new(name),
         kind: ComputeMappingKind::ThirdPartyAttributable {
             function: ThirdPartyAttributableMappingFunction::new_erased(function),
             verification: ThirdPartyAttributableVerificationFunction::new(verification),
         },
-        args: args.0,
+        args: args.erase(),
         dependencies: Vec::new(),
-    })
+    });
+    TComputeMapping::new(node)
 }
 
 /// Same as [`compute_mapping_sender_fallible`], but in case of sender-attributable error
@@ -355,32 +300,31 @@ pub fn compute_mapping_sender_fallible_with_reveal<SP: SessionParameters, Ret: E
     + Send
     + Sync
     + Fn(&SP::Verifier, &Args<SP>) -> Result<Ret, MaybeAttributableError<SenderErrorWithReveal<SP>>>,
-    args: impl Into<ComputeMappingArgs<SP>>,
+    args: impl TComputeMappingArgs<SP>,
     verification: impl 'static
     + Send
     + Sync
     + Fn(&SP::Verifier, &Args<SP>, &AssociatedData<SP>) -> Result<EvidenceVerdict, RuntimeError>,
-    verification_args: impl Into<ComputeMappingArgs<SP>>,
-) -> Node<ComputeMapping<SP>> {
-    let args: ComputeMappingArgs<SP> = args.into();
-    let verification_args: ComputeMappingArgs<SP> = verification_args.into();
-    Node::new(ComputeMapping {
+    verification_args: impl TComputeMappingArgs<SP>,
+) -> TComputeMapping<SP, Ret> {
+    let node = Node::new(ComputeMapping {
         store_in: ComputedMappingTag::new(name),
         kind: ComputeMappingKind::WithReveal {
             function: SenderAttributableWithRevealMappingFunction::new_erased(function),
             verification: SenderAttributableVerificationFunction::new(verification),
-            verification_args: verification_args.0,
+            verification_args: verification_args.erase(),
         },
-        args: args.0,
+        args: args.erase(),
         dependencies: Vec::new(),
-    })
+    });
+    TComputeMapping::new(node)
 }
 
 /// Creates send/receive channels for a broadcast message with a given name.
 ///
-/// The names must not repeat within a single [`ComposableProtocol::build`].
+/// The names must not repeat within a single [`Protocol::build`].
 #[must_use]
-pub fn broadcast_message<SP, T>(name: &str) -> (BroadcastMessageOut<SP>, BroadcastMessageIn<SP>)
+pub fn broadcast_message<SP, T>(name: &str) -> (BroadcastMessageOut<SP, T>, BroadcastMessageIn<SP, T>)
 where
     SP: SessionParameters,
     T: Erasable + Serialize + for<'de> Deserialize<'de>,
@@ -390,34 +334,40 @@ where
         BroadcastMessageOut {
             name: name.into(),
             serde_adapter: serde_adapter.clone(),
+            phantom: PhantomData,
         },
         BroadcastMessageIn {
             name: name.into(),
             serde_adapter,
+            phantom: PhantomData,
         },
     )
 }
 
 /// An output channel for a broadcast message.
 #[derive_where::derive_where(Debug)]
-pub struct BroadcastMessageOut<SP: SessionParameters> {
+pub struct BroadcastMessageOut<SP: SessionParameters, T> {
     name: String,
     serde_adapter: SerdeAdapter<SP::WireFormat>,
+    phantom: PhantomData<fn() -> T>,
 }
 
-impl<SP: SessionParameters> BroadcastMessageOut<SP> {
+impl<SP: SessionParameters, T: Erasable> BroadcastMessageOut<SP, T> {
     /// Broadcasts the scalar data with the type and name defined by this message.
     ///
     /// The target nodes are determined by the group this mapping is collected into.
-    pub fn send(self, scalar: impl Into<BroadcastArg<SP>>, destinations: &BTreeSet<SP::Verifier>) -> Node<SendBC<SP>> {
-        let scalar: BroadcastArg<SP> = scalar.into();
+    pub fn send(
+        self,
+        scalar: &impl TBroadcastArg<SP, Type = T>,
+        destinations: &BTreeSet<SP::Verifier>,
+    ) -> Node<SendBC<SP>> {
         let signed_tag = LocalSignedBCTag::new(&self.name);
         let sent_tag = signed_tag.to_broadcast_message_sent();
 
         let serialize_and_sign = Node::new(SerializeAndSignBC {
             store_in: signed_tag,
             function: SerializeAndSignBCFunction::new(|rng, args| default_serialize_and_sign(rng, None, args)),
-            data: scalar,
+            data: scalar.erase(),
             message_name: FullName::new(&self.name),
             serde_adapter: self.serde_adapter,
         });
@@ -433,15 +383,16 @@ impl<SP: SessionParameters> BroadcastMessageOut<SP> {
 
 /// An input channel for a broadcast message.
 #[derive_where::derive_where(Debug)]
-pub struct BroadcastMessageIn<SP: SessionParameters> {
+pub struct BroadcastMessageIn<SP: SessionParameters, T> {
     name: String,
     serde_adapter: SerdeAdapter<SP::WireFormat>,
+    phantom: PhantomData<fn() -> T>,
 }
 
-impl<SP: SessionParameters> BroadcastMessageIn<SP> {
+impl<SP: SessionParameters, T: Erasable> BroadcastMessageIn<SP, T> {
     /// Returns the result of [`Self::receive`], along with the node containing the original signed value.
     #[must_use]
-    pub fn receive_split(self) -> (Node<Receive<SP>>, Node<DeserializeAndCheck<SP>>) {
+    pub fn receive_split(self) -> (TReceive<SP, T>, TDeserializeAndCheck<SP, T>) {
         let receive_store_in = RemoteSignedTag::new(&self.name);
         let deserialize_store_in = receive_store_in.to_received();
         let message_name = FullName::new(&self.name);
@@ -460,12 +411,12 @@ impl<SP: SessionParameters> BroadcastMessageIn<SP> {
             serde_adapter: self.serde_adapter,
         });
 
-        (receive, deserialize)
+        (TReceive::new(receive), TDeserializeAndCheck::new(deserialize))
     }
 
     /// Returns the node for deserialized and checked message stripped of metadata.
     #[must_use]
-    pub fn receive(self) -> Node<DeserializeAndCheck<SP>> {
+    pub fn receive(self) -> TDeserializeAndCheck<SP, T> {
         let (_receive, deserialize) = self.receive_split();
         deserialize
     }
@@ -473,9 +424,9 @@ impl<SP: SessionParameters> BroadcastMessageIn<SP> {
 
 /// Creates send/receive channels for a direct message with a given name.
 ///
-/// The names must not repeat within a single [`ComposableProtocol::build`].
+/// The names must not repeat within a single [`Protocol::build`].
 #[must_use]
-pub fn direct_message<SP, T>(name: &str) -> (DirectMessageOut<SP>, DirectMessageIn<SP>)
+pub fn direct_message<SP, T>(name: &str) -> (DirectMessageOut<SP, T>, DirectMessageIn<SP, T>)
 where
     SP: SessionParameters,
     T: Erasable + Serialize + for<'de> Deserialize<'de>,
@@ -485,35 +436,37 @@ where
         DirectMessageOut {
             name: name.into(),
             serde_adapter: serde_adapter.clone(),
+            phantom: PhantomData,
         },
         DirectMessageIn {
             name: name.into(),
             serde_adapter,
+            phantom: PhantomData,
         },
     )
 }
 
 /// An output channel for a direct message.
 #[derive_where::derive_where(Debug)]
-pub struct DirectMessageOut<SP: SessionParameters> {
+pub struct DirectMessageOut<SP: SessionParameters, T> {
     name: String,
     serde_adapter: SerdeAdapter<SP::WireFormat>,
+    phantom: PhantomData<fn() -> T>,
 }
 
-impl<SP: SessionParameters> DirectMessageOut<SP> {
+impl<SP: SessionParameters, T: Erasable> DirectMessageOut<SP, T> {
     /// Sends a direct message with the corresponding element from the given mapping,
     /// and with the type and name defined by this message.
     ///
     /// The target nodes are determined by the group this mapping is collected into.
-    pub fn send(self, data: impl Into<DirectMessageArg<SP>>) -> Node<SendDM<SP>> {
-        let data: DirectMessageArg<SP> = data.into();
+    pub fn send(self, data: &impl TDirectMessageArg<SP, Type = T>) -> Node<SendDM<SP>> {
         let signed_tag = LocalSignedDMTag::new(&self.name);
         let sent_tag = signed_tag.to_direct_message_sent();
 
         let serialize_and_sign = Node::new(SerializeAndSignDM {
             store_in: signed_tag,
             function: SerializeAndSignDMFunction::new(|rng, id, args| default_serialize_and_sign(rng, Some(id), args)),
-            data: data.get_strong_ref(),
+            data: data.erase(),
             message_name: FullName::new(&self.name),
             serde_adapter: self.serde_adapter,
         });
@@ -528,15 +481,16 @@ impl<SP: SessionParameters> DirectMessageOut<SP> {
 
 /// An input channel for a broadcast message.
 #[derive_where::derive_where(Debug)]
-pub struct DirectMessageIn<SP: SessionParameters> {
+pub struct DirectMessageIn<SP: SessionParameters, T> {
     name: String,
     serde_adapter: SerdeAdapter<SP::WireFormat>,
+    phantom: PhantomData<fn() -> T>,
 }
 
-impl<SP: SessionParameters> DirectMessageIn<SP> {
+impl<SP: SessionParameters, T: Erasable> DirectMessageIn<SP, T> {
     /// Returns the result of [`Self::receive`], along with the node containing the original signed value.
     #[must_use]
-    pub fn receive_split(self) -> (Node<Receive<SP>>, Node<DeserializeAndCheck<SP>>) {
+    pub fn receive_split(self) -> (TReceive<SP, T>, TDeserializeAndCheck<SP, T>) {
         let receive_store_in = RemoteSignedTag::new(&self.name);
         let deserialize_store_in = receive_store_in.to_received();
         let message_name = FullName::new(&self.name);
@@ -555,12 +509,12 @@ impl<SP: SessionParameters> DirectMessageIn<SP> {
             serde_adapter: self.serde_adapter,
         });
 
-        (receive, deserialize)
+        (TReceive::new(receive), TDeserializeAndCheck::new(deserialize))
     }
 
     /// Returns the node for deserialized and checked message stripped of metadata.
     #[must_use]
-    pub fn receive(self) -> Node<DeserializeAndCheck<SP>> {
+    pub fn receive(self) -> TDeserializeAndCheck<SP, T> {
         let (_receive, deserialize) = self.receive_split();
         deserialize
     }
@@ -615,12 +569,10 @@ fn default_deserialize<SP: SessionParameters>(
     Ok(value)
 }
 
-/// Collects the elements of a mapping node into a scalar node.
-pub fn collect<SP: SessionParameters>(
-    values: impl Into<CollectArg<SP>>,
+pub(crate) fn collect_erased<SP: SessionParameters>(
+    values: CollectArg<SP>,
     group: &impl PartyGroup<SP::Verifier>,
 ) -> Node<Collect<SP>> {
-    let values = values.into();
     let store_in = values.store_in().to_collected(None);
     Node::new(Collect {
         store_in,
@@ -628,6 +580,15 @@ pub fn collect<SP: SessionParameters>(
         group: group.clone_box(),
         dependencies: Vec::new(),
     })
+}
+
+/// Collects the elements of a mapping node into a scalar node.
+pub fn collect<SP: SessionParameters, T: Erasable>(
+    values: &impl TCollectArg<SP, Type = T>,
+    group: &impl PartyGroup<SP::Verifier>,
+) -> TCollect<SP, T> {
+    let values = values.erase();
+    TCollect::new(collect_erased(values, group))
 }
 
 /// Collects the elements of a mapping node into a scalar node.
@@ -648,51 +609,59 @@ pub fn send_all<SP: SessionParameters>(
 ///
 /// Use instead of [`collect`] when you need to collect the same mapping into two different scalars
 /// (usng two different groups).
-pub fn collect_into<SP: SessionParameters>(
+pub fn collect_into<SP: SessionParameters, T: Erasable>(
     disambiguator: &str,
-    values: impl Into<CollectArg<SP>>,
+    values: &impl TCollectArg<SP, Type = T>,
     group: &impl PartyGroup<SP::Verifier>,
-) -> Node<Collect<SP>> {
-    let values = values.into();
+) -> TCollect<SP, T> {
+    let values = values.erase();
     let store_in = values.store_in().to_collected(Some(disambiguator));
-    Node::new(Collect {
+    let node = Node::new(Collect {
         store_in,
         values,
         group: group.clone_box(),
         dependencies: Vec::new(),
-    })
+    });
+    TCollect::new(node)
 }
 
 /// When `left`, or `right`, or both values are available, merges them into a single scalar value of type [`OneOrBoth`].
-pub fn merge_scalars<SP: SessionParameters>(
-    left: impl Into<ComputeScalarArg<SP>>,
-    right: impl Into<ComputeScalarArg<SP>>,
-) -> Node<MergeScalars<SP>> {
-    let left: ComputeScalarArg<SP> = left.into();
-    let right: ComputeScalarArg<SP> = right.into();
+pub fn merge_scalars<SP: SessionParameters, L: Erasable, R: Erasable>(
+    left: &impl TComputeScalarArg<SP, Type = L>,
+    right: &impl TComputeScalarArg<SP, Type = R>,
+) -> TMergeScalars<SP, L, R> {
+    let left = left.erase();
+    let right = right.erase();
     let tag_name = format!("{}-or-{}", left.store_in(), right.store_in());
     let store_in = MergedScalarTag::new(&tag_name);
-    Node::new(MergeScalars { store_in, left, right })
+    let node = Node::new(MergeScalars { store_in, left, right });
+    TMergeScalars::new(node)
 }
 
-/// Builds a protocol and integrates it into the current graph.
-pub fn call_protocol<SP: SessionParameters, P: ComposableProtocol<SP>>(
-    prefix: &str,
-    party_build_data: &PartyBuildData<SP>,
-    build_data: &P::BuildData,
-    args: ProtocolArgs<SP>,
-) -> Result<P::OutputNode, RuntimeError> {
-    let signature = P::signature();
-    let arg_nodes = ArgNodes::new(&signature);
-    let output = P::build(party_build_data, build_data, arg_nodes)
-        .or_with_context(|| "Failed to build the protocol graph".into())?;
-    let any_node = Into::<AnyNode<SP>>::into(output).get_strong_ref();
-    let prefixed = any_node.tree_with_added_prefix(prefix);
-    let bound_args = signature
-        .bind(args)
-        .or_with_context(|| "Failed to bind protocol arguments".into())?;
-    let with_args = prefixed.with_substituted_arguments(&bound_args)?;
-    let downcasted = P::OutputNode::try_from(with_args)
-        .map_err(|_err| RuntimeError::new("Adding a prefix changed the root node type"))?;
-    Ok(downcasted)
+pub trait SubprotocolArgs {
+    // TODO: move this to a sealed trait
+    fn ids(&self) -> Vec<NodeId>;
+}
+
+// TODO: implement for a number of tuples
+impl<T1: SubprotocolArg> SubprotocolArgs for (&T1,) {
+    fn ids(&self) -> Vec<NodeId> {
+        vec![self.0.id()]
+    }
+}
+
+// TODO: is it better as a `Subprotocol` trait?
+// TODO: can we implement it with macros so that `f` took separate arguments and not a tuple?
+/// Builds a subgraph and integrates it into the current graph.
+///
+/// The node names of the graph returned by `f` will be prefixed with `prefix`.
+pub fn call_protocol<F, A, B, T>(prefix: &str, f: F, build_data: B, args: A) -> Result<T, RuntimeError>
+where
+    A: SubprotocolArgs,
+    F: Fn(B, A) -> Result<T, RuntimeError>,
+    T: SubprotocolOutput,
+{
+    let argument_ids = args.ids();
+    let root = f(build_data, args)?;
+    root.tree_with_added_prefix(prefix, &argument_ids)
 }

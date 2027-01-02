@@ -1,4 +1,4 @@
-use alloc::collections::BTreeSet;
+use alloc::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -16,8 +16,10 @@ struct Message2<Id>(Id, Id);
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Message3<Id>(Id, Id);
 
-fn make_scalar_value<SP: SessionParameters>(args: &Args<SP>) -> Result<Message1<SP::Verifier>, UnattributableError> {
-    Ok(Message1(args.my_id().clone()))
+fn make_scalar_value<SP: SessionParameters>(
+    args: (&SP::Verifier,),
+) -> Result<Message1<SP::Verifier>, UnattributableError> {
+    Ok(Message1(args.0.clone()))
 }
 
 fn make_mapping_elem<SP: SessionParameters>(
@@ -34,40 +36,39 @@ fn make_mapping_elem_sans_me<SP: SessionParameters>(
     Ok(Message3(args.my_id().clone(), id.clone()))
 }
 
-fn gen_output<SP: SessionParameters>(args: &Args<SP>) -> Result<(), UnattributableError> {
-    let xs = args.get_map::<Message1<SP::Verifier>>("x")?;
+fn gen_output<SP: SessionParameters>(
+    args: (
+        &SP::Verifier,
+        BTreeMap<&SP::Verifier, &Message1<SP::Verifier>>,
+        BTreeMap<&SP::Verifier, &Message2<SP::Verifier>>,
+        BTreeMap<&SP::Verifier, &Message3<SP::Verifier>>,
+    ),
+) -> Result<(), UnattributableError> {
+    let (my_id, xs, ys, zs) = args;
+
     for (id, x) in xs {
         assert_eq!(id, &x.0);
     }
 
-    let ys = args.get_map::<Message2<SP::Verifier>>("y")?;
     for (id, y) in ys {
         assert_eq!(id, &y.0);
-        assert_eq!(args.my_id(), &y.1);
+        assert_eq!(my_id, &y.1);
     }
 
-    let zs = args.get_map::<Message3<SP::Verifier>>("z")?;
-    assert!(!zs.contains_key(args.my_id()));
+    assert!(!zs.contains_key(my_id));
     for (id, z) in zs {
         assert_eq!(id, &z.0);
-        assert_eq!(args.my_id(), &z.1);
+        assert_eq!(my_id, &z.1);
     }
 
     Ok(())
 }
 
-impl<SP: SessionParameters> ExecutableProtocol<SP> for TestProtocol {
+impl<SP: SessionParameters> Protocol<SP> for TestProtocol {
     type PrivateData = ();
     type SharedData = ThresholdGroup<SP::Verifier>;
-    type Output = ();
-
-    fn make_private_inputs(_private_data: &Self::PrivateData) -> PrivateInputs {
-        PrivateInputs::new()
-    }
-
-    fn make_public_inputs(_shared_data: &Self::SharedData) -> PublicInputs {
-        PublicInputs::new()
-    }
+    type BuildData = ThresholdGroup<SP::Verifier>;
+    type OutputNode = TComputeScalar<SP, ()>;
 
     fn make_build_data(shared_data: &Self::SharedData) -> Self::BuildData {
         shared_data.clone()
@@ -76,50 +77,43 @@ impl<SP: SessionParameters> ExecutableProtocol<SP> for TestProtocol {
     fn all_participants(shared_data: &Self::SharedData) -> BTreeSet<SP::Verifier> {
         shared_data.ids().clone()
     }
-}
-
-impl<SP: SessionParameters> ComposableProtocol<SP> for TestProtocol {
-    type OutputNode = Node<ComputeScalar<SP>>;
-    type BuildData = ThresholdGroup<SP::Verifier>;
-
-    fn signature() -> ProtocolSignature {
-        ProtocolSignature::new()
-    }
 
     fn build(
-        party_build_data: &PartyBuildData<SP>,
-        build_data: &Self::BuildData,
-        _inputs: ArgNodes<SP>,
+        context: &BuildContext<SP, Self>,
+        _inputs: ProtocolInputs<SP, Self>,
     ) -> Result<Self::OutputNode, RuntimeError> {
         let (message_x_out, message_x_in) = broadcast_message::<_, Message1<SP::Verifier>>("x");
         let (message_y_out, message_y_in) = direct_message::<_, Message2<SP::Verifier>>("y");
         let (message_z_out, message_z_in) = direct_message::<_, Message3<SP::Verifier>>("z");
 
-        let all_parties = build_data;
+        let all_parties = context.build_data();
 
-        let my_x = compute_scalar("my_x", make_scalar_value, &[]);
+        let my_id = constant("my_id", context.my_id().clone());
+
+        let my_x = compute_scalar("my_x", (&my_id,), make_scalar_value::<SP>);
         let x_broadcasted = message_x_out.send(&my_x, all_parties.ids());
         let x = message_x_in.receive();
-        let all_x = collect(&x, all_parties).with_dependency(&x_broadcasted);
+        let all_x = collect(&x, all_parties);
 
-        let my_y = compute_mapping("my_y", make_mapping_elem, &[]);
-        let y_sent = message_y_out.send(&my_y);
+        let my_y = compute_mapping("my_y", make_mapping_elem, ());
+        let y_sent = send_all(&message_y_out.send(&my_y), all_parties.ids());
         let y = message_y_in.receive();
-        let all_y = collect(&y, all_parties).with_dependency(send_all(&y_sent, all_parties.ids()));
+        let all_y = collect(&y, all_parties);
 
         let mut ids = all_parties.ids().clone();
-        ids.remove(party_build_data.id());
+        ids.remove(context.my_id());
         let my_z_group = ThresholdGroup::new(&ids);
-        let my_z = compute_mapping("my_z", make_mapping_elem_sans_me, &[]);
-        let z_sent = message_z_out.send(&my_z);
+        let my_z = compute_mapping("my_z", make_mapping_elem_sans_me, ());
+        let z_sent = send_all(&message_z_out.send(&my_z), my_z_group.ids());
         let z = message_z_in.receive();
-        let all_z = collect(&z, &my_z_group).with_dependency(send_all(&z_sent, my_z_group.ids()));
+        let all_z = collect(&z, &my_z_group);
 
-        Ok(compute_scalar(
-            "output",
-            gen_output,
-            &[("x", (&all_x).into()), ("y", (&all_y).into()), ("z", (&all_z).into())],
-        ))
+        let output = compute_scalar("output", (&my_id, &all_x, &all_y, &all_z), gen_output::<SP>)
+            .with_dependency(&x_broadcasted)
+            .with_dependency(&y_sent)
+            .with_dependency(&z_sent);
+
+        Ok(output)
     }
 }
 
@@ -150,6 +144,7 @@ mod tests {
             .into_iter()
             .map(|signer| {
                 Session::<TestSessionParams<BinaryFormat, ChaCha8Rng>, TestProtocol>::new(
+                    &mut rng,
                     session_id.clone(),
                     signer,
                     &(),

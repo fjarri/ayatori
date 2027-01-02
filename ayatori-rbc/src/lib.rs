@@ -21,4 +21,4 @@ mod sharding;
 #[cfg(test)]
 mod tests;
 
-pub use protocol::{BuildData, ReliableBroadcast};
+pub use protocol::{BuildData, rbc_receiver, rbc_sender};

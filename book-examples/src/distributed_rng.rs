@@ -1,74 +1,62 @@
 use alloc::collections::BTreeSet;
 use ayatori::{protocol_author_api::*, signature::rand_core::TryRng};
 
-// ANCHOR: composable
+// ANCHOR: protocol
 #[derive(Debug)]
 pub struct DistributedRng;
 
-impl<SP: SessionParameters> ComposableProtocol<SP> for DistributedRng {
-    // ANCHOR_END: composable
-
-    // ANCHOR: composable-build-data
+impl<SP: SessionParameters> Protocol<SP> for DistributedRng {
+    type PrivateData = u32;
+    type SharedData = (u32, ThresholdGroup<SP::Verifier>);
     type BuildData = ThresholdGroup<SP::Verifier>;
-    // ANCHOR_END: composable-build-data
+    type OutputNode = TComputeScalar<SP, u32>;
+    // ANCHOR_END: protocol
 
-    // ANCHOR: composable-output-node
-    type OutputNode = Node<ComputeScalar<SP>>;
-    // ANCHOR_END: composable-output-node
-
-    // ANCHOR: composable-signature
-    fn signature() -> ProtocolSignature {
-        ProtocolSignature::new().input("x").input("y")
+    // ANCHOR: protocol-build-data
+    fn make_build_data(shared_data: &Self::SharedData) -> Self::BuildData {
+        shared_data.1.clone()
     }
-    // ANCHOR_END: composable-signature
+    // ANCHOR_END: protocol-build-data
 
-    // ANCHOR: composable-build
+    // ANCHOR: protocol-participants
+    fn all_participants(shared_data: &Self::SharedData) -> BTreeSet<SP::Verifier> {
+        shared_data.1.ids().clone()
+    }
+    // ANCHOR_END: protocol-participants
+
+    // ANCHOR: protocol-build
     fn build(
-        _party_build_data: &PartyBuildData<SP>,
-        build_data: &Self::BuildData,
-        inputs: ArgNodes<SP>,
+        context: &BuildContext<SP, Self>,
+        inputs: ProtocolInputs<SP, Self>,
     ) -> Result<Self::OutputNode, RuntimeError> {
-        // ANCHOR_END: composable-build
+        // ANCHOR_END: protocol-build
 
         // ANCHOR: build-inputs
-        let threshold_parties = build_data;
+        let threshold_parties = context.build_data();
         let all_parties = threshold_parties.ids();
-        let x = inputs.get("x")?;
-        let y = inputs.get("y")?;
+        let modulus =
+            compute_scalar("modulus", (inputs.shared(),), |args| Ok(args.0.0));
         // ANCHOR_END: build-inputs
 
         // ANCHOR: build-b
-        let my_b = compute_scalar_with_rng(
-            "my_b",
-            |rng, args| {
-                let x = args.get::<u32>("x")?;
-                Ok(rng.try_next_u32().unwrap() % x)
-            },
-            &[("x", x.into())],
-        );
+        let my_b = compute_scalar("my_b", (inputs.rng(), &modulus), |args| {
+            let (mut rng, modulus) = args;
+            Ok(rng.try_next_u32().unwrap() % modulus)
+        });
         // ANCHOR_END: build-b
 
         // ANCHOR: build-r
-        let my_r = compute_scalar_with_rng(
-            "my_r",
-            |rng, args| {
-                let y = args.get::<u32>("y")?;
-                Ok(rng.try_next_u32().unwrap() % y)
-            },
-            &[("y", y.into())],
-        );
+        let my_r = compute_scalar("my_r", (inputs.rng(), inputs.private()), |args| {
+            let (mut rng, private_modulus) = args;
+            Ok(rng.try_next_u32().unwrap() % private_modulus)
+        });
         // ANCHOR_END: build-r
 
         // ANCHOR: build-c
-        let my_c = compute_scalar(
-            "my_c",
-            |args| {
-                let b = args.get::<u32>("b")?;
-                let r = args.get::<u32>("r")?;
-                Ok(b + r)
-            },
-            &[("b", (&my_b).into()), ("r", (&my_r).into())],
-        );
+        let my_c = compute_scalar("my_c", (&my_b, &my_r), |args| {
+            let (b, r) = args;
+            Ok(b + r)
+        });
         // ANCHOR_END: build-c
 
         // ANCHOR: build-send-c
@@ -78,19 +66,21 @@ impl<SP: SessionParameters> ComposableProtocol<SP> for DistributedRng {
         // ANCHOR_END: build-send-c
 
         // ANCHOR: build-collect-c
-        let all_c = collect(&c, threshold_parties).with_dependency(&c_broadcasted);
+        let all_c = collect(&c, threshold_parties);
         // ANCHOR_END: build-collect-c
 
         // ANCHOR: build-send-b-r
         let (message_b_out, message_b_in) = broadcast_message::<_, u32>("b");
         let b_broadcasted = message_b_out
             .send(&my_b, all_parties)
+            .with_dependency(&c_broadcasted)
             .with_dependency(&all_c);
         let b = message_b_in.receive();
 
         let (message_r_out, message_r_in) = broadcast_message::<_, u32>("r");
         let r_broadcasted = message_r_out
             .send(&my_r, all_parties)
+            .with_dependency(&c_broadcasted)
             .with_dependency(&all_c);
         let r = message_r_in.receive();
         // ANCHOR_END: build-send-b-r
@@ -104,71 +94,32 @@ impl<SP: SessionParameters> ComposableProtocol<SP> for DistributedRng {
                 if id == args.my_id() {
                     return Ok(());
                 }
-                let b = args.get::<u32>("b")?;
-                let r = args.get::<u32>("r")?;
-                let c = args.get::<u32>("c")?;
+                let c = args.get::<u32>(0)?;
+                let b = args.get::<u32>(1)?;
+                let r = args.get::<u32>(2)?;
                 if b + r == *c {
                     Ok(())
                 } else {
                     Err(SenderError::new("b + r != c").into())
                 }
             },
-            &[("c", (&c).into()), ("b", (&b).into()), ("r", (&r).into())],
-        );
+            (&c, &b, &r),
+        )
+        .with_dependency(&b_broadcasted)
+        .with_dependency(&r_broadcasted);
         // ANCHOR_END: build-check-commitment
 
         // ANCHOR: build-finalize
-        let all_commitments_correct = collect(&commitment_correct, threshold_parties)
-            .with_dependency(&b_broadcasted)
-            .with_dependency(&r_broadcasted);
+        let all_commitments_correct = collect(&commitment_correct, threshold_parties);
         let all_b = collect(&b, threshold_parties);
-        let output = compute_scalar(
-            "output",
-            |args| {
-                let bs = args.get_map::<u32>("b")?;
-                let x = args.get::<u32>("x")?;
-                Ok(bs.values().copied().sum::<u32>() % x)
-            },
-            &[("b", (&all_b).into()), ("x", x.into())],
-        )
+        let output = compute_scalar("output", (&all_b, &modulus), |args| {
+            let (bs, modulus) = args;
+            Ok(bs.values().copied().sum::<u32>() % modulus)
+        })
         .with_dependency(&all_commitments_correct);
         Ok(output)
         // ANCHOR_END: build-finalize
     }
-}
-
-// ANCHOR: executable-private-data
-impl<SP: SessionParameters> ExecutableProtocol<SP> for DistributedRng {
-    type PrivateData = u32;
-
-    fn make_private_inputs(private_data: &Self::PrivateData) -> PrivateInputs {
-        PrivateInputs::new().input("y", *private_data)
-    }
-    // ANCHOR_END: executable-private-data
-
-    // ANCHOR: executable-shared-data
-    type SharedData = (u32, ThresholdGroup<SP::Verifier>);
-
-    fn make_public_inputs(shared_data: &Self::SharedData) -> PublicInputs {
-        PublicInputs::new().input("x", shared_data.0)
-    }
-    // ANCHOR_END: executable-shared-data
-
-    // ANCHOR: executable-build-data
-    fn make_build_data(shared_data: &Self::SharedData) -> Self::BuildData {
-        shared_data.1.clone()
-    }
-    // ANCHOR_END: executable-build-data
-
-    // ANCHOR: executable-participants
-    fn all_participants(shared_data: &Self::SharedData) -> BTreeSet<SP::Verifier> {
-        shared_data.1.ids().clone()
-    }
-    // ANCHOR_END: executable-participants
-
-    // ANCHOR: executable-output
-    type Output = u32;
-    // ANCHOR_END: executable-output
 }
 
 #[cfg(test)]
@@ -210,8 +161,14 @@ mod tests {
         let sessions = signers
             .into_iter()
             .map(|signer| {
-                S::new(session_id.clone(), signer, &private_data, &shared_data)
-                    .unwrap()
+                S::new(
+                    &mut rng,
+                    session_id.clone(),
+                    signer,
+                    &private_data,
+                    &shared_data,
+                )
+                .unwrap()
             })
             .collect::<Vec<_>>();
         let results = run_sessions_sync(&mut rng, sessions).unwrap();
@@ -244,10 +201,11 @@ mod tests {
                 if idx == 0 {
                     let replacement = Replacement::<SP>::compute_scalar(
                         &["my_c"],
-                        |orig_value: &u32, _args| Ok(*orig_value + 1),
+                        |orig_value: &u32, _args, _context| Ok(*orig_value + 1),
                     )
                     .unwrap();
                     S::new_with_replacements(
+                        &mut rng,
                         session_id.clone(),
                         signer,
                         &private_data,
@@ -256,8 +214,14 @@ mod tests {
                     )
                     .unwrap()
                 } else {
-                    S::new(session_id.clone(), signer, &private_data, &shared_data)
-                        .unwrap()
+                    S::new(
+                        &mut rng,
+                        session_id.clone(),
+                        signer,
+                        &private_data,
+                        &shared_data,
+                    )
+                    .unwrap()
                 }
             })
             .collect::<Vec<_>>();

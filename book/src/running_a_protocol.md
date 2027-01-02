@@ -1,7 +1,7 @@
 # Running a protocol
 
 `ayatori` is a sans-IO library, which means the public API leaves the decisions about synchronous/concurrent execution, and about specific transport and concurrency libraries to the user.
-Given an [`ExecutableProtocol`](protocol_user_api::ExecutableProtocol) and its public and private data, the user is supposed to create a [`Session`](protocol_user_api::Session) object.
+Given a [`Protocol`](protocol_user_api::Protocol) and its public and private data, the user is supposed to create a [`Session`](protocol_user_api::Session) object.
 The object then consumes incoming [`Message`](protocol_user_api::Message) objects from other nodes and emits [`Task`](protocol_user_api::Task) objects.
 The user runs the encapsulated operation and gives the update back to the session.
 This repeats until the session emits a finalization task, or is terminated by the user (e.g. when some timeout expires).
